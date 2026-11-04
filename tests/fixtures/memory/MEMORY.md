@@ -13,3 +13,4 @@
 - [example-rule](feedback_example_rule.md) — commit size rule
 - [reference-glossary](reference_glossary.md) — terms
 - [sample-incident](notes/sample_incident.md) — sample incident
+- [incidents](incident_kb/INDEX.md) — read before diagnosing

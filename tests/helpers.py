@@ -55,7 +55,7 @@ class FixtureCase(unittest.TestCase):
         shutil.copytree(FIXTURE, self.mem)
         self.env_backup = dict(os.environ)
         self.addCleanup(self._restore_env)
-        for key in ("MEMORY_LEDGER_DIR", "MEMORY_LEDGER_LOCALE"):
+        for key in [k for k in os.environ if k.startswith("MEMORY_LEDGER_")]:
             os.environ.pop(key, None)
 
     def _restore_env(self) -> None:

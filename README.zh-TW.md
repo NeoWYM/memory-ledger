@@ -61,16 +61,42 @@ metadata:
 ## 命令列
 
 ```text
-memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD]
-memory-ledger validate --memory-dir DIR [FILES...]
+memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD] [尺寸旗標]
+memory-ledger validate --memory-dir DIR [尺寸旗標] [FILES...]
 memory-ledger hook          # 從 stdin 讀取 PostToolUse JSON
 ```
 
 - 記憶目錄不會從工作目錄推導。請傳入 `--memory-dir` 或設定 `MEMORY_LEDGER_DIR`；兩者皆無時，`generate` 與 `validate` 會拒絕執行（exit 2）。
 - `generate` 預設寫入 `<memory-dir>/dashboard.md`，可用 `--output` 改路徑，發現的問題以警告印出。成功 exit 0，用法或寫入錯誤 exit 2。
-- `validate`：乾淨 exit 0，有任何發現 exit 1，用法錯誤（沒有記憶目錄、檔名參數不存在）或內部錯誤 exit 2。帶檔名參數時只檢查那些檔案，並略過索引檢查。
+- `validate`：乾淨 exit 0，有任何發現 exit 1，用法錯誤（沒有記憶目錄、檔名參數不存在）或內部錯誤 exit 2。帶檔名參數時只檢查那些檔案，並略過索引與尺寸檢查。
 - `hook` exit 0（沒有要回報的，或任何內部錯誤）或 exit 2（發現的問題寫到 stderr）。
 - `--today` 可覆寫日期（測試與可重現輸出用）。
+
+## 尺寸警告
+
+`MEMORY.md` 每個 session 都會載入，它的大小每一輪都在付費；而一直長大的 memory 檔多半是進度流水帳，該濃縮成決策。不帶檔名的 `validate`（以及 `generate`）會量這兩件事，超過上限時在 stderr 印出警告。警告不改變 exit code：最可能超標的正是進行中的檔案，若讓每日檢查紅上好幾週直到它們結案，只會教大家忽略它。
+
+| 旗標 | 環境變數 | 預設 | 量什麼 |
+| --- | --- | --- | --- |
+| `--index-max-lines` | `MEMORY_LEDGER_INDEX_MAX_LINES` | 120 | `MEMORY.md` 的行數 |
+| `--index-max-bytes` | `MEMORY_LEDGER_INDEX_MAX_BYTES` | 24576 | `MEMORY.md` 的位元組數 |
+| `--file-max-lines` | `MEMORY_LEDGER_FILE_MAX_LINES` | 100 | `MEMORY.md` 連到的每個檔案的行數 |
+
+`0` 代表停用；旗標優先於環境變數。只量 `MEMORY.md`（或下節的產生式 `INDEX.md`）連到的檔案：只能從 `archive_index.md` 走到的已結案專案，除非有人刻意打開否則不會被載入，長度沒有成本。Hook 不跑尺寸掃描。
+
+## 子索引
+
+永遠不會結案的條目——事故紀錄、參考資料——才是讓 `MEMORY.md` 長大的主因，因為結案搬 archive 的流程只排得掉專案。子索引把一整個目錄收到一行後面：
+
+```text
+memory-ledger generate --memory-dir DIR --subindex incident_kb
+```
+
+會寫出 `incident_kb/INDEX.md`：該目錄每個 `*.md` 一行，格式 `- [標題](檔名) — 何時打開`。標題依序取 frontmatter 的 `title`、`name`、檔內第一個 `# ` 標題、檔名；提示文字依序取 `open_when`、`description`。兩者都沒有的檔仍會以標題列出，確保走得到。接著把 `MEMORY.md` 裡逐檔的行換成一個 markdown 連結，例如 `- [事故知識庫](incident_kb/INDEX.md) — 診斷前先讀`（純文字提到檔名不算連結）——只有觸發條件是「做 X 之前先看」而非症狀的檔，才保留逐檔的行。
+
+- 每次 `generate` 都會重新整理由 memory-ledger 產生的 `INDEX.md`（靠完整的 banner 行辨識）；`--subindex` 只在第一次建立時需要（可重複指定，必須是記憶目錄的子目錄，名稱只能用字母、數字、`_`、`-`、`/`）。帶 `--output`（預覽寫到別處）時既有的不會重整，只寫 `--subindex` 明確指定的目錄。手寫的同名 `INDEX.md` 不會被碰，`--subindex` 也會拒絕覆蓋它；它被當成一般 memory 檔處理（需要索引行、wikilink 會被檢查），與 0.1.x 相同。
+- 產生式 `INDEX.md` 列出的檔案，只有在 `MEMORY.md` 或 `archive_index.md` 有連到該 `INDEX.md` 時才算已索引；否則整個目錄都走不到，會被回報。只從 `archive_index.md` 連到的目錄視為已結案：走得到，但尺寸掃描不量。產生式 `INDEX.md` 本身不需要索引行。檔名含 `)` 的檔案無法列出（markdown 沒有對應的連結寫法），會被回報為走不到。
+- 當產生式 `INDEX.md` 與目錄內容不一致（例如新增檔案或改了 `description`），`validate` 與 `generate` 會警告但不失敗；只比對條目行，換語系重新產生不算過時。新檔在重新產生之前也會被回報為走不到。
 
 ## 語系
 
@@ -89,7 +115,12 @@ dashboard 的文字由 `--locale` 或 `MEMORY_LEDGER_LOCALE` 決定，可用值�
 1. 執行 `memory-ledger validate --memory-dir <dir>` 並閱讀結果。舊檔通常需要補 `status`（已完成的用 `done`），以及在 `MEMORY.md` 或 `archive_index.md` 補上連結。
 2. 在要追蹤的 project 檔補上 `status`（視情況補 `observe_until`、`checkpoints`、`chores`）。
 3. 執行 `memory-ledger generate --memory-dir <dir>`。
-4. 把已結案專案的連結從 `MEMORY.md` 搬到 `archive_index.md`，讓常載入的索引維持精簡。驗證器把兩個檔案合起來視為「索引」。
+4. 把已結案專案的連結從 `MEMORY.md` 搬到 `archive_index.md`，讓常載入的索引維持精簡。驗證器把兩個檔案加上所有產生式 `INDEX.md` 合起來視為「索引」。
+5. `MEMORY.md` 還是一直長大時，把常青的目錄收到子索引後面（見上節）。
+
+## 升級
+
+見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。
 
 ## 開發
 

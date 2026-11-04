@@ -61,16 +61,42 @@ The full rules, and the reasons for them, are in [`skills/conventions/SKILL.md`]
 ## Command line
 
 ```text
-memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD]
-memory-ledger validate --memory-dir DIR [FILES...]
+memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD] [size flags]
+memory-ledger validate --memory-dir DIR [size flags] [FILES...]
 memory-ledger hook          # reads PostToolUse JSON on stdin
 ```
 
 - The memory directory is never derived from the working directory. Pass `--memory-dir` or set `MEMORY_LEDGER_DIR`; without either, `generate` and `validate` refuse to run (exit 2).
 - `generate` writes `<memory-dir>/dashboard.md` unless `--output` is given and prints findings as warnings. Exit 0 on success, 2 on a usage or write error.
-- `validate` exits 0 when clean, 1 on any finding, 2 on a usage error (no memory directory, a file argument that does not exist) or an internal error. With file arguments it checks only those files and skips the index check.
+- `validate` exits 0 when clean, 1 on any finding, 2 on a usage error (no memory directory, a file argument that does not exist) or an internal error. With file arguments it checks only those files and skips the index and size checks.
 - `hook` exits 0 (nothing to report, or any internal error) or 2 (findings on stderr).
 - `--today` overrides the date (used by the tests and for reproducible output).
+
+## Size warnings
+
+`MEMORY.md` is loaded into every session, so its size is paid on every turn, and a memory file that keeps growing is usually a progress log that should be condensed to its decisions. The unscoped `validate` (and `generate`) measure both and print a warning on stderr when a limit is exceeded. Warnings never change the exit code: the files most likely to be over are the active ones, and failing the daily check for weeks until they close would only teach everyone to ignore it.
+
+| Flag | Environment variable | Default | Measures |
+| --- | --- | --- | --- |
+| `--index-max-lines` | `MEMORY_LEDGER_INDEX_MAX_LINES` | 120 | lines in `MEMORY.md` |
+| `--index-max-bytes` | `MEMORY_LEDGER_INDEX_MAX_BYTES` | 24576 | bytes in `MEMORY.md` |
+| `--file-max-lines` | `MEMORY_LEDGER_FILE_MAX_LINES` | 100 | lines in each file linked from `MEMORY.md` |
+
+`0` disables a limit; a flag wins over the variable. Only files linked from `MEMORY.md` (or a generated `INDEX.md`, see below) are measured: a closed project reachable through `archive_index.md` alone is never loaded unless someone opens it, so its length costs nothing. The hook never runs the size sweep.
+
+## Sub-indexes
+
+Entries that never close — incident write-ups, references — are what makes `MEMORY.md` grow, because the archive flow only drains projects. A sub-index moves a whole directory of them behind one line:
+
+```text
+memory-ledger generate --memory-dir DIR --subindex incident_kb
+```
+
+writes `incident_kb/INDEX.md`: one line per `*.md` file in that directory, `- [title](file) — hint`. The title comes from frontmatter `title`, then `name`, then the file's first `# ` heading, then the filename; the hint from `open_when`, then `description`. A file with none of these is still listed by title, so it stays reachable. Then replace the per-file lines in `MEMORY.md` with one markdown link such as `- [Incidents](incident_kb/INDEX.md) — read before diagnosing` (a plain mention is not a link) — keep a per-file line only for files whose trigger is "before doing X" rather than a symptom.
+
+- Every `INDEX.md` that memory-ledger generated (recognised by its exact banner line) is refreshed on each `generate`; `--subindex` is only needed to create the first one (it is repeatable, and must name a subdirectory of the memory dir using letters, digits, `_`, `-` and `/`). With `--output` (a preview written elsewhere) existing ones are left alone and only directories named with `--subindex` are written. A hand-written file named `INDEX.md` is never touched and `--subindex` refuses to replace it; it is treated as an ordinary memory file (it needs an index line and its wikilinks are checked), exactly as in 0.1.x.
+- Files listed in a generated `INDEX.md` count as indexed only when `MEMORY.md` or `archive_index.md` links to that `INDEX.md`; otherwise the whole directory is unreachable and reported as such. A directory linked only from `archive_index.md` is a closed one: reachable, but not measured by the size sweep. A generated `INDEX.md` itself needs no index line. File names containing `)` cannot be listed (markdown has no plain link form for them) and are reported as unreachable.
+- `validate` and `generate` warn (without failing) when a generated `INDEX.md` no longer lists what its directory holds, for example after a new file or a changed `description`. Only the entry lines are compared, so regenerating under another locale does not count as stale. A new file is also reported as unreachable until you regenerate.
 
 ## Locale
 
@@ -89,7 +115,12 @@ Dashboard text is selected by `--locale` or `MEMORY_LEDGER_LOCALE`. Available: `
 1. Run `memory-ledger validate --memory-dir <dir>` and read the findings. Old files usually need a `status` (use `done` for finished work) and an entry in `MEMORY.md` or `archive_index.md`.
 2. Add `status` (and, where it applies, `observe_until`, `checkpoints`, `chores`) to the project files you want tracked.
 3. Run `memory-ledger generate --memory-dir <dir>`.
-4. Move links of finished projects from `MEMORY.md` to `archive_index.md` so the always-loaded index stays small. Both files together are what the validator treats as "the index".
+4. Move links of finished projects from `MEMORY.md` to `archive_index.md` so the always-loaded index stays small. Both files together, plus any generated `INDEX.md`, are what the validator treats as "the index".
+5. When `MEMORY.md` still grows, put evergreen directories behind a sub-index (above).
+
+## Upgrading
+
+See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in.
 
 ## Development
 

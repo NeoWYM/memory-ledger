@@ -64,8 +64,9 @@ Never edit it by hand. Change the frontmatter, then run `memory-ledger generate`
 - `MEMORY.md` is the always-loaded index for things that still affect the next action. One line per entry: what it is and when to open it.
 - `archive_index.md` is the permanent, append-only record of closed work, in the same section layout. Keeping closed items out of `MEMORY.md` stops the always-loaded file growing with every finished project.
 - When a project becomes `done` or `superseded`, move its link from `MEMORY.md` to `archive_index.md` in the same edit. This is exactly the moment the link is forgotten, because the project has just left the dashboard; forgetting it leaves the file reachable from nowhere.
-- The full validator checks both directions across the two indexes together: every memory file must be reachable from one of them, and every index link must point at an existing file. Files named `MEMORY.md`, `archive_index.md` and `dashboard.md` are exempt.
+- The full validator checks both directions across the indexes together (`MEMORY.md`, `archive_index.md`, and any generated `INDEX.md` that one of them links to): every memory file must be reachable from one of them, and every index link must point at an existing file. `MEMORY.md`, `archive_index.md`, `dashboard.md` and generated `INDEX.md` files are exempt from needing an index line; a hand-written `INDEX.md` is an ordinary memory file.
 - A scoped validate (with file arguments) skips the index check, because the index is a whole-directory property and a single file would make every other file look orphaned.
+- Entries that never close (incidents, references) are what makes `MEMORY.md` grow. A directory of them can sit behind a generated sub-index: `memory-ledger generate --subindex DIR` writes `DIR/INDEX.md` (one line per file, from `open_when` or `description`), and files linked from it count as indexed. `MEMORY.md` must then carry one markdown link to `DIR/INDEX.md` (without it the directory is unreachable; a link only from `archive_index.md` marks the directory as closed); keep a per-file line only when the trigger is "before doing X" rather than a symptom. Generated `INDEX.md` files are refreshed on every `generate` (not with `--output`); when one is out of date the validator warns. Never edit a generated `INDEX.md` by hand — set `open_when` in the file's frontmatter instead. A hand-written `INDEX.md` is left alone and is checked like any other memory file.
 
 ## Wikilinks
 
@@ -75,9 +76,15 @@ Never edit it by hand. Change the frontmatter, then run `memory-ledger generate`
 - When writing about wikilink syntax itself, do not type literal double brackets around an example name, or the validator will treat it as a real link.
 - Wikilink checks can be scoped to one file, so the hook catches a typo at write time.
 
+## Size warnings
+
+- `MEMORY.md` is loaded into every session, so every line in it is paid on every turn. The unscoped validate warns when it exceeds 120 lines or 24576 bytes (`--index-max-lines` / `--index-max-bytes`, or the matching `MEMORY_LEDGER_*` variables; 0 disables).
+- A memory file over 100 lines (`--file-max-lines`) is usually a progress log. Condense it: keep the current state, each decision with its reason, and pointers to where the history lives; drop the step-by-step narrative. Only files linked from `MEMORY.md` are measured, because a closed project reachable only through `archive_index.md` is never loaded unless opened on purpose.
+- Size warnings never change the exit code and the hook never runs them. Treat a warning as a prompt to condense at the next natural boundary (a stage closing, a project going terminal), not as something to silence immediately.
+
 ## Validator and hook
 
-- `memory-ledger validate --memory-dir DIR` checks statuses, checkpoint dates, list indentation, wikilinks and index coverage. Exit 1 on any finding. With file arguments the index check is skipped.
+- `memory-ledger validate --memory-dir DIR` checks statuses, checkpoint dates, list indentation, wikilinks and index coverage, then prints size warnings. Exit 1 on any finding (size warnings do not count). With file arguments the index and size checks are skipped.
 - The plugin installs a PostToolUse hook for Write, Edit and MultiEdit. It acts only on `*/memory/project_*.md`, validates just the edited file (so a stale problem in another file does not flood an unrelated edit), and exits 2 with the findings on stderr. For any other path, or unreadable input, it does nothing.
 - `memory-ledger generate` also prints the same findings as warnings after writing, without failing.
 - When the hook reports a finding, fix the frontmatter first, then regenerate.
