@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-04
+
+### Added
+
+- Generated `MEMORY.md`, opt-in by creating `MEMORY.header.md`: its `sections:` list fixes the section order, its body is the preamble, and an optional `pinned:` list (`<section> | - <line>`) keeps verbatim lines that belong to no single file. Each live file joins the index through frontmatter `section` (required), `open_when` (the trigger; falls back to `description` with a warning), optional `title` (defaults to `name`, the first heading, then the filename) and optional `group` (files sharing a section and group render on one line). Labels come from the directory for files under a subindexed directory (`incident_kb/` → `[incident]`) and from `type` otherwise. Terminal projects and files linked from `archive_index.md` are never rendered. `generate` writes `MEMORY.md` whenever the header exists (not with `--output`).
+- `memory-ledger migrate-index --memory-dir DIR [--dry-run]`: reads a hand-written `MEMORY.md` (refused when it has no `## ` sections), tags each linked file with `section`/`title`/`open_when`/`group` (plain-text insertion that keeps each line's ending and the existing child indentation, quotes YAML-unsafe values, never overwrites a key, gives a file without frontmatter a minimal block, and refuses files with a BOM, an unclosed frontmatter or an inline `metadata:` — checked before anything is written, also in `--dry-run`), then writes `MEMORY.header.md` last. Lines whose links all point at index files (a pointer at a generated `INDEX.md`) are pinned verbatim; lines mixing such a pointer with tagged files, links outside the memory directory, missing files, partially parsed lines and prose inside a section are listed for attention; hand-written labels that disagree with the file's `type` are reported. It ends with the member-level (section, file, title, trigger, group) difference between the hand-written index and a fresh render. `MEMORY.md` itself is not written; run `generate` afterwards (which also refreshes generated `INDEX.md` files, whose titles may have changed).
+- Validator: a `section` missing from the header, a malformed `pinned:` item, a pinned section not in `sections:` and a header list key written as a scalar are findings (each would silently drop something from the index); a missing `open_when` and a `MEMORY.md` whose members differ from a fresh render (typically a line added by hand) are warnings. `generate` refuses to write `MEMORY.md` when the header has no `sections:` (it would hold only the preamble).
+
+### Upgrading from 0.2.x
+
+- Nothing changes until you create `MEMORY.header.md`. To adopt: `memory-ledger migrate-index --memory-dir DIR --dry-run`, read the plan (unparsed lines, pinned lines, label mismatches), run it without `--dry-run`, review the printed differences, then `memory-ledger generate`. Keep a backup of the memory directory first: migrate-index edits the frontmatter of every indexed file.
+- After adoption, a line added to `MEMORY.md` by hand survives only until the next `generate`; the durable way to add an entry is `section` + `open_when` on the file. The validator's "out of date" warning is the reminder.
+- The `memory-ledger:conventions` skill describes the fields and the adoption steps.
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

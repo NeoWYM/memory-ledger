@@ -118,9 +118,47 @@ Dashboard text is selected by `--locale` or `MEMORY_LEDGER_LOCALE`. Available: `
 4. Move links of finished projects from `MEMORY.md` to `archive_index.md` so the always-loaded index stays small. Both files together, plus any generated `INDEX.md`, are what the validator treats as "the index".
 5. When `MEMORY.md` still grows, put evergreen directories behind a sub-index (above).
 
+## Generated MEMORY.md
+
+The index lines in `MEMORY.md` drift: the trigger text is written once and the file moves on. Keeping the trigger next to the file fixes that. Create `MEMORY.header.md` in the memory directory and `generate` writes `MEMORY.md` from it plus the frontmatter of every live file:
+
+```yaml
+---
+sections:
+  - Infrastructure
+  - Tools
+pinned:
+  - Infrastructure | - [incidents](incident_kb/INDEX.md) — read before diagnosing
+---
+# Memory Index
+
+> Preamble text, kept verbatim at the top.
+```
+
+| Field (under `metadata:`) | Meaning |
+| --- | --- |
+| `section` | Required for the file to appear; must be one of the header's `sections:` (anything else is a validation finding, because the file would silently vanish). |
+| `open_when` | The trigger: when to open this file. Missing (and no `group`) falls back to `description` with a warning. |
+| `title` | Link text. Defaults to `name`, then the first `# ` heading, then the filename. |
+| `group` | Files with the same section and group render on one line: `- [ref] Group: [a](a.md) (when a); [b](b.md)`. |
+
+The label (`[project]`, `[ref]`, `[feedback]`, …) comes from `type`; files under a subindexed directory are labelled by it (`incident_kb/` → `[incident]`). Terminal projects and files linked from `archive_index.md` are never rendered, so closing a project still just means moving its link to the archive. Lines that belong to no file (a pointer at a generated `INDEX.md`) go in `pinned:` as `<section> | - <line>`.
+
+A line added to `MEMORY.md` by hand survives until the next `generate` and the validator warns that the index is out of date; the durable way to add an entry is `section` + `open_when` on the file. `--output` previews the dashboard only and leaves `MEMORY.md` alone.
+
+To adopt an existing hand-written index:
+
+```text
+memory-ledger migrate-index --memory-dir DIR --dry-run   # plan: files to tag, unparsed lines, pinned lines, label mismatches
+memory-ledger migrate-index --memory-dir DIR             # writes MEMORY.header.md and the per-file fields; prints member-level differences
+memory-ledger generate --memory-dir DIR                  # writes MEMORY.md
+```
+
+`migrate-index` understands lines of the form `- [label] [title](file) — trigger` and grouped lines `- [label] Group: [a](a.md) (trigger); [b](b.md)` (full-width `：；（）` too). It never overwrites a field that already exists and never writes `MEMORY.md`. Lines that point only at index files (such as `incident_kb/INDEX.md`) are pinned verbatim; anything it cannot place — a line mixing such a pointer with ordinary files, a link outside the memory directory, a missing file, prose inside a section — is printed for you to handle, and so is a hand-written label that disagrees with the file's `type`. Files with a BOM, an unclosed frontmatter or an inline `metadata:` are refused before anything is written. Back the directory up first: it edits the frontmatter of every indexed file. `generate` refuses to write `MEMORY.md` while the header has no `sections:`.
+
 ## Upgrading
 
-See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in.
+See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that.
 
 ## Development
 
@@ -134,7 +172,7 @@ Tests use a synthetic memory directory under `tests/fixtures` and golden dashboa
 ## Limitations
 
 - It depends on Claude Code's auto-memory file format: markdown files with a leading `---` frontmatter block and `metadata:`-nested fields. If that format changes, the parser may need updating.
-- The frontmatter parser is intentionally small, not a YAML parser. It reads flat `key: value` lines plus the two list fields. It strips one matching pair of surrounding quotes from scalar values and list items (double quotes: `\"` and `\\` are unescaped, other escapes stay literal; single quotes: `''` becomes `'`), which is how Claude Code's memory writer may re-serialize them; unbalanced quotes are left as written. Block scalars (`|`, `>`), flow lists with items and multi-line values are not supported; a list item with no indentation would be ignored, so the validator reports it as a finding.
+- The frontmatter parser is intentionally small, not a YAML parser. It reads flat `key: value` lines plus the list fields (`checkpoints`, `chores`; `sections`, `pinned` in the header file). It strips one matching pair of surrounding quotes from scalar values and list items (double quotes: `\"` and `\\` are unescaped, other escapes stay literal; single quotes: `''` becomes `'`), which is how Claude Code's memory writer may re-serialize them; unbalanced quotes are left as written. Block scalars (`|`, `>`), flow lists with items and multi-line values are not supported; a list item with no indentation would be ignored, so the validator reports it as a finding.
 - Index link detection expects links shaped like `(name.md)` using word characters, hyphens and slashes.
 - The hook only sees edits made through the Write, Edit and MultiEdit tools, not edits made by shell commands.
 - A `project_*.md` file without `type: project` frontmatter is invisible to the dashboard and to every per-file check. The unscoped `validate` and the regenerate warnings list such files; the hook ignores them.

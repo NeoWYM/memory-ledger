@@ -118,9 +118,47 @@ dashboard 的文字由 `--locale` 或 `MEMORY_LEDGER_LOCALE` 決定，可用值�
 4. 把已結案專案的連結從 `MEMORY.md` 搬到 `archive_index.md`，讓常載入的索引維持精簡。驗證器把兩個檔案加上所有產生式 `INDEX.md` 合起來視為「索引」。
 5. `MEMORY.md` 還是一直長大時，把常青的目錄收到子索引後面（見上節）。
 
+## 產生式 MEMORY.md
+
+`MEMORY.md` 的索引行會漂移：觸發語寫完一次就沒人動，檔案內容卻一直前進。把觸發語放在檔案自己身上就能解決。在記憶目錄建立 `MEMORY.header.md`，`generate` 就會從它加上每個現行檔案的 frontmatter 寫出 `MEMORY.md`：
+
+```yaml
+---
+sections:
+  - 基礎設施
+  - 作業工具
+pinned:
+  - 基礎設施 | - [事故知識庫](incident_kb/INDEX.md) — 診斷前先讀
+---
+# Memory Index
+
+> 前言文字，原樣放在最上面。
+```
+
+| 欄位（`metadata:` 底下） | 意義 |
+| --- | --- |
+| `section` | 有它檔案才會出現；必須是 header `sections:` 裡的一個（其他值是驗證錯誤，因為檔案會靜默消失）。 |
+| `open_when` | 觸發語：什麼時候該打開這個檔。缺少（且沒有 `group`）時退回 `description` 並警告。 |
+| `title` | 連結文字。預設依序取 `name`、第一個 `# ` 標題、檔名。 |
+| `group` | 同一 section 與 group 的檔案併成一行：`- [ref] 群組：[a](a.md)（何時）；[b](b.md)`。 |
+
+標籤（`[project]`、`[ref]`、`[feedback]`…）由 `type` 決定；子索引目錄下的檔案依目錄標示（`incident_kb/` → `[incident]`）。終態專案與 `archive_index.md` 連到的檔案永遠不會被渲染，所以結案仍然只是把連結搬到 archive。不屬於任何檔案的行（例如指向產生式 `INDEX.md` 的指標）寫在 `pinned:`，格式 `<section> | - <整行>`。
+
+手動加進 `MEMORY.md` 的行只會活到下一次 `generate`，驗證器會警告索引已過時；要長久加一條，就在檔案上寫 `section`＋`open_when`。`--output` 只預覽 dashboard，不動 `MEMORY.md`。
+
+把既有的手寫索引轉過來：
+
+```text
+memory-ledger migrate-index --memory-dir DIR --dry-run   # 計畫：要標的檔案、解析不了的行、要釘住的行、標籤不符
+memory-ledger migrate-index --memory-dir DIR             # 寫出 MEMORY.header.md 與各檔欄位；印出成員層級的差異
+memory-ledger generate --memory-dir DIR                  # 寫出 MEMORY.md
+```
+
+`migrate-index` 認得 `- [label] [title](file) — 觸發語` 與群組行 `- [label] 群組：[a](a.md)（觸發語）；[b](b.md)`（全形與半形標點皆可）。它不覆寫已存在的欄位，也不寫 `MEMORY.md`。只指向索引檔（例如 `incident_kb/INDEX.md`）的行會原樣釘進 header；放不進去的——同一行混了這種指標與一般檔案、連到記憶目錄外、檔案不存在、section 內的說明文字——都會印出來交給你處理，手寫標籤與檔案 `type` 不符時也會列出。含 BOM、frontmatter 沒有結尾、或 `metadata:` 是行內值的檔案會在寫入任何東西之前被拒絕。先備份目錄：它會改每個被索引檔案的 frontmatter。header 沒有 `sections:` 時 `generate` 會拒絕寫 `MEMORY.md`。
+
 ## 升級
 
-見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。
+見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。
 
 ## 開發
 
@@ -134,7 +172,7 @@ claude plugin validate .
 ## 限制
 
 - 依賴 Claude Code auto-memory 的檔案格式：以 `---` 開頭的 frontmatter 區塊，且欄位巢狀在 `metadata:` 底下。若該格式改變，解析器可能需要更新。
-- frontmatter 解析器刻意做得很小，不是完整的 YAML 解析器。它只讀扁平的 `key: value` 行與兩個清單欄位。它會去掉純量值與清單項目外層成對的引號（雙引號內的 `\"` 與 `\\` 會還原，其他跳脫字元維持原樣；單引號內的 `''` 還原為 `'`），這是 Claude Code 寫入 memory 時可能重新序列化的形式；引號不成對則保持原樣。區塊純量（`|`、`>`）、帶項目的行內清單與多行值不支援；沒有縮排的清單項目會被忽略，因此驗證器會把它回報為問題。
+- frontmatter 解析器刻意做得很小，不是完整的 YAML 解析器。它只讀扁平的 `key: value` 行與清單欄位（`checkpoints`、`chores`；header 檔另有 `sections`、`pinned`）。它會去掉純量值與清單項目外層成對的引號（雙引號內的 `\"` 與 `\\` 會還原，其他跳脫字元維持原樣；單引號內的 `''` 還原為 `'`），這是 Claude Code 寫入 memory 時可能重新序列化的形式；引號不成對則保持原樣。區塊純量（`|`、`>`）、帶項目的行內清單與多行值不支援；沒有縮排的清單項目會被忽略，因此驗證器會把它回報為問題。
 - 索引連結偵測只認 `(name.md)` 形式，名稱限英數字、底線、連字號與斜線。
 - Hook 只看得到 Write、Edit、MultiEdit 工具的編輯，看不到透過 shell 指令做的修改。
 - 缺少 `type: project` frontmatter 的 `project_*.md` 檔，dashboard 與所有逐檔檢查都看不到它。不帶檔名的 `validate` 與重新產生時的警告會列出這類檔案；hook 則直接忽略。

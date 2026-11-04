@@ -40,6 +40,19 @@ LIST_ITEM_RE = re.compile(r"^\s+-\s+(.*)$")
 # deliberately flattened into the top level (that is how `status` is read).
 LIST_KEYS = {"checkpoints", "chores"}
 
+# List keys of MEMORY.header.md only. Kept apart from LIST_KEYS so a project
+# file that happens to use `sections:` or `pinned:` as a scalar is treated
+# exactly as in 0.2.0 by the validator and the hook.
+HEADER_LIST_KEYS = {"sections", "pinned"}
+
+# A pinned header line: "<section> | - <index line kept verbatim>". For lines
+# that belong to no single file, such as a pointer at a generated INDEX.md.
+PINNED_RE = re.compile(r"^(?P<section>[^|]+?)\s*\|\s*(?P<line>- .*)$")
+
+# Values that plain `key: value` YAML would misread must be double-quoted on
+# insertion; `unquote` strips the quotes again on read.
+YAML_UNSAFE_RE = re.compile(r'(: )|( #)|^[\s"\'\[\]{}*&!|>%@`,#-]|[:\s]$|"')
+
 # "2026-08-14 | verify the first scheduled run". The date is what makes a
 # checkpoint come due, so it is required and validated, not free text.
 CHECKPOINT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s*\|\s*(\S.*)$")
@@ -60,8 +73,50 @@ SUBINDEX_NAME = "INDEX.md"
 # told apart from a hand-written file of the same name, which is never touched.
 SUBINDEX_MARKER = "`memory-ledger generate`"
 
+# When this file exists, MEMORY.md is generated from it plus the `section` /
+# `open_when` frontmatter of every live file: its `sections:` list fixes the
+# section order and its body is the index preamble. Its presence is the
+# opt-in; without it MEMORY.md stays hand-written.
+HEADER_NAME = "MEMORY.header.md"
+
 # The hand-maintained and generated files at the memory root.
-INDEX_FILES = {"MEMORY.md", "dashboard.md", "archive_index.md"}
+INDEX_FILES = {"MEMORY.md", "dashboard.md", "archive_index.md", HEADER_NAME}
+
+# Index line labels: by directory for files under a subindexed directory
+# (`incident_kb/` -> `incident`), else by frontmatter `type`.
+LABEL_BY_TYPE = {"project": "project", "reference": "ref", "feedback": "feedback", "user": "user"}
+LABEL_ORDER = ["project", "ref", "incident", "feedback", "user"]
+
+# One hand-written index line, as migrate-index reads it. Members are
+# `[title](file)` followed by an optional trigger in parentheses (full-width
+# or ASCII) or after an em dash; an optional `[label]` may precede each.
+INDEX_LABEL_RE = re.compile(r"\[(?P<label>[a-z][\w-]*)\](?!\()\s*")
+INDEX_MEMBER_RE = re.compile(
+    r"(?:\[(?P<label>[a-z][\w-]*)\](?!\()\s*)?"
+    r"\[(?P<title>(?:[^\]\\]|\\.)+)\]\((?P<file>[\w\-/.]+\.md)\)"
+    r"(?:\s*(?:（(?P<ow_fw>(?:[^（）]|（[^（）]*）)*)）"
+    r"|\((?P<ow_ascii>(?:[^()]|\([^()]*\))*)\)"
+    r"|—\s*(?P<ow_dash>.*?)))?"
+    r"\s*(?=；\s*\[|;\s*\[|$)"
+)
+
+
+def _unescape_title(title: str) -> str:
+    return re.sub(r"\\(.)", r"\1", title)
+
+
+def frontmatter_close(lines: List[str]) -> Optional[int]:
+    """Index of the line closing a frontmatter block that starts at line 0, or None."""
+    if not lines or lines[0].strip() != "---":
+        return None
+    return next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+
+
+def body_after_frontmatter(text: str) -> str:
+    """The text after a leading frontmatter block (the whole text when there is none)."""
+    lines = text.split("\n")
+    close = frontmatter_close(lines)
+    return text if close is None else "\n".join(lines[close + 1 :])
 
 # Generated or index files: they are the map, not the territory.
 NON_INDEXED_FILES = INDEX_FILES | {SUBINDEX_NAME}
@@ -164,6 +219,22 @@ LOCALES: Dict[str, Dict[str, str]] = {
             "generated INDEX.md out of date — rerun `memory-ledger generate` so new or "
             "changed files are listed:"
         ),
+        "idx_group_sep": ": ",
+        "idx_item_sep": "; ",
+        "idx_paren_open": " (",
+        "idx_paren_close": ")",
+        "idx_stale": (
+            "MEMORY.md out of date (MEMORY.header.md present) — rerun `memory-ledger generate`; "
+            "a hand-added line survives only if the file also has `section`/`open_when`"
+        ),
+        "idx_unknown_section": (
+            "`section` not listed in MEMORY.header.md `sections:` — the file would be dropped "
+            "from the generated MEMORY.md:"
+        ),
+        "idx_missing_open_when": (
+            "file(s) with `section` but no `open_when` (and no `group`) — the index line falls "
+            "back to `description`, which is usually progress, not a trigger:"
+        ),
     },
     "zh-TW": {
         "title": "# Dashboard — 進行中／觀察中／待辦",
@@ -210,18 +281,236 @@ LOCALES: Dict[str, Dict[str, str]] = {
             "再重新執行 `memory-ledger generate`。"
         ),
         "subindex_stale": "產生的 INDEX.md 已過時——重跑 `memory-ledger generate` 讓新增或修改的檔案列進去：",
+        "idx_group_sep": "：",
+        "idx_item_sep": "；",
+        "idx_paren_open": "（",
+        "idx_paren_close": "）",
+        "idx_stale": (
+            "MEMORY.md 已過時（存在 MEMORY.header.md）——重跑 `memory-ledger generate`；"
+            "手加的索引行只有在該檔也有 `section`／`open_when` 時才會留下"
+        ),
+        "idx_unknown_section": "`section` 不在 MEMORY.header.md 的 `sections:` 清單裡——該檔會從產生的 MEMORY.md 消失：",
+        "idx_missing_open_when": (
+            "有 `section` 但沒有 `open_when`（也沒有 `group`）的檔案——索引行會退回 `description`，"
+            "那通常是進度不是觸發語："
+        ),
     },
 }
 
 
+@dataclass
+class IndexEntry:
+    """One file's line in the generated MEMORY.md."""
+
+    section: str
+    label: str
+    title: str
+    rel: str
+    open_when: str
+    group: str
+
+
+def index_label(memory_dir: str, path: str, fm: Dict[str, object]) -> str:
+    """Label for an index line.
+
+    A file under a subindexed directory (one holding a generated INDEX.md) is
+    labelled by that directory's name without a `_kb` suffix, so every entry
+    of `incident_kb/` reads `[incident]`; any other file is labelled by its
+    frontmatter `type`.
+    """
+    rel = os.path.relpath(path, memory_dir)
+    top = rel.split(os.sep)[0] if os.sep in rel else ""
+    if top and top in existing_subindexes(memory_dir):
+        return top[: -len("_kb")] if top.endswith("_kb") else top
+    kind = str(fm.get("type", ""))
+    return LABEL_BY_TYPE.get(kind, kind or "note")
+
+
+def header_frontmatter(memory_dir: str) -> Optional[Dict[str, object]]:
+    """Frontmatter of MEMORY.header.md, or None when there is no header file."""
+    path = os.path.join(memory_dir, HEADER_NAME)
+    if not os.path.isfile(path):
+        return None
+    return parse_frontmatter(path, HEADER_LIST_KEYS) or {}
+
+
+def header_sections(memory_dir: str) -> Optional[List[str]]:
+    """The ordered, de-duplicated `sections:` of the header, or None without a header."""
+    fm = header_frontmatter(memory_dir)
+    if fm is None:
+        return None
+    seen: List[str] = []
+    for section in fm.get("sections", []):  # type: ignore[union-attr]
+        if section not in seen:
+            seen.append(section)
+    return seen
+
+
+def header_pinned(memory_dir: str) -> Tuple[Dict[str, List[str]], List[str]]:
+    """Verbatim lines the header pins into sections, plus the items it could not parse."""
+    pinned: Dict[str, List[str]] = {}
+    bad: List[str] = []
+    fm = header_frontmatter(memory_dir) or {}
+    for raw in fm.get("pinned", []):  # type: ignore[union-attr]
+        match = PINNED_RE.match(raw)
+        if match:
+            pinned.setdefault(match.group("section").strip(), []).append(match.group("line"))
+        else:
+            bad.append(raw)
+    return pinned, bad
+
+
+def yaml_scalar(value: str) -> str:
+    """Render a frontmatter value so the flat parser reads it back unchanged."""
+    if not value or YAML_UNSAFE_RE.search(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return value
+
+
+def header_body(memory_dir: str) -> str:
+    """The preamble text of MEMORY.header.md (everything after its frontmatter)."""
+    return body_after_frontmatter(read_text(os.path.join(memory_dir, HEADER_NAME))).lstrip("\n")
+
+
+def header_scalar_list_keys(memory_dir: str) -> List[str]:
+    """Header list keys written as scalars (`pinned: x`), which the parser would drop."""
+    path = os.path.join(memory_dir, HEADER_NAME)
+    if not os.path.isfile(path):
+        return []
+    lines = read_text(path).split("\n")
+    close = frontmatter_close(lines) or len(lines)
+    bad = []
+    for line in lines[1:close]:
+        match = KV_RE.match(line)
+        if match and match.group(1) in HEADER_LIST_KEYS and list_header_kind(match.group(2).strip()) is None:
+            bad.append(match.group(1))
+    return bad
+
+
+def archived_files(memory_dir: str) -> set:
+    """Files linked from archive_index.md (closed work: never rendered into MEMORY.md)."""
+    path = os.path.join(memory_dir, "archive_index.md")
+    return set(LINK_RE.findall(read_text(path))) if os.path.isfile(path) else set()
+
+
+def collect_index_entries(memory_dir: str) -> Tuple[List[IndexEntry], List[str]]:
+    """Every live file carrying `section`, plus the files missing a trigger.
+
+    Returns:
+        (entries, missing_open_when): entries for files that have `section`,
+        are not terminal and are not archived; and the relative paths of
+        entries that have neither `open_when` nor `group` (rendered with
+        `description` as a fallback, and reported as a warning).
+    """
+    archived = archived_files(memory_dir)
+    entries: List[IndexEntry] = []
+    missing: List[str] = []
+    for path in sorted(glob_in(memory_dir, "**", "*.md")):
+        base = os.path.basename(path)
+        if base in INDEX_FILES or (base == SUBINDEX_NAME and is_generated_subindex(path)):
+            continue
+        fm = parse_frontmatter(path) or {}
+        section = fm.get("section")
+        if not section:
+            continue
+        rel = os.path.relpath(path, memory_dir)
+        if rel in archived or fm.get("status") in TERMINAL_STATUSES:
+            continue
+        open_when = str(fm.get("open_when") or "")
+        group = str(fm.get("group") or "")
+        if not open_when and not group:
+            missing.append(rel)
+            open_when = str(fm.get("description") or "")
+        title = str(fm.get("title") or fm.get("name") or first_heading(read_text(path)) or base[:-3])
+        entries.append(
+            IndexEntry(str(section), index_label(memory_dir, path, fm), title, rel, open_when, group)
+        )
+    return entries, missing
+
+
+def _label_rank(label: str) -> Tuple[int, str]:
+    return (LABEL_ORDER.index(label) if label in LABEL_ORDER else len(LABEL_ORDER), label)
+
+
+def _escape_title(title: str) -> str:
+    return title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+def _member(entry: IndexEntry, strings: Dict[str, str], with_label: bool) -> str:
+    text = f"[{_escape_title(entry.title)}]({entry.rel})"
+    if entry.open_when:
+        text += f"{strings['idx_paren_open']}{entry.open_when}{strings['idx_paren_close']}"
+    return f"[{entry.label}] {text}" if with_label else text
+
+
+def index_lines(entries: List[IndexEntry], strings: Dict[str, str]) -> List[str]:
+    """Render one section's entries: singles, then groups, label order then filename."""
+    singles = sorted((e for e in entries if not e.group), key=lambda e: (_label_rank(e.label), e.rel))
+    lines = []
+    for entry in singles:
+        line = f"- [{entry.label}] [{_escape_title(entry.title)}]({entry.rel})"
+        if entry.open_when:
+            line += f" — {entry.open_when}"
+        lines.append(line)
+    groups: Dict[str, List[IndexEntry]] = {}
+    for entry in entries:
+        if entry.group:
+            groups.setdefault(entry.group, []).append(entry)
+    for group in sorted(groups, key=lambda g: (_label_rank(min(groups[g], key=lambda e: _label_rank(e.label)).label), g)):
+        members = sorted(groups[group], key=lambda e: (_label_rank(e.label), e.rel))
+        labels = {m.label for m in members}
+        sep = strings["idx_item_sep"]
+        if len(labels) == 1:
+            body = sep.join(_member(m, strings, with_label=False) for m in members)
+            lines.append(f"- [{members[0].label}] {group}{strings['idx_group_sep']}{body}")
+        else:
+            body = sep.join(_member(m, strings, with_label=True) for m in members)
+            lines.append(f"- {group}{strings['idx_group_sep']}{body}")
+    return lines
+
+
+def render_memory_index(memory_dir: str, strings: Dict[str, str]) -> Tuple[str, List[str], List[str]]:
+    """Render MEMORY.md from the header and the live files.
+
+    Returns:
+        (text, unknown_sections, missing_open_when): the index text, the
+        `rel (section)` strings of files whose section is not in the header
+        (they are left out), and files rendered with the description fallback.
+    """
+    sections = header_sections(memory_dir) or []
+    pinned, bad_pins = header_pinned(memory_dir)
+    entries, missing = collect_index_entries(memory_dir)
+    unknown = sorted(f"{e.rel} ({e.section})" for e in entries if e.section not in sections)
+    unknown += [f"{HEADER_NAME} pinned item is not `<section> | - line`: {raw}" for raw in bad_pins]
+    unknown += [
+        f"{HEADER_NAME} `{key}:` is a scalar, not a list — it is ignored"
+        for key in header_scalar_list_keys(memory_dir)
+    ]
+    unknown += [
+        f"{HEADER_NAME} pinned section not in sections: {s}" for s in pinned if s not in sections
+    ]
+    out = [header_body(memory_dir).rstrip("\n")]
+    for section in sections:
+        own = [e for e in entries if e.section == section]
+        extra = pinned.get(section, [])
+        if not own and not extra:
+            continue
+        out.append("")
+        out.append(f"## {section}")
+        out.append("")
+        out.extend(index_lines(own, strings))
+        out.extend(extra)
+    return "\n".join(out) + "\n", unknown, missing
+
+
+def index_entry_lines(text: str) -> List[str]:
+    """The entry lines of an index (for the stale comparison and migration diff)."""
+    return [line.rstrip() for line in text.splitlines() if line.startswith("- ")]
+
+
 def first_heading(text: str) -> Optional[str]:
     """Return the first `# ` heading of a markdown body (frontmatter and fences skipped)."""
-    body = text
-    if text.startswith("---"):
-        end = text.find("\n---", 3)
-        if end != -1:
-            body = text[end + 4 :]
-    match = HEADING_RE.search(FENCE_RE.sub("", body))
+    match = HEADING_RE.search(FENCE_RE.sub("", body_after_frontmatter(text)))
     return match.group(1).strip() if match else None
 
 
@@ -420,16 +709,18 @@ def unquote(value: str) -> str:
     return DOUBLE_ESCAPE_RE.sub(r"\1", inner)
 
 
-def parse_frontmatter(path: str) -> Optional[Dict[str, object]]:
+def parse_frontmatter(path: str, list_keys: Optional[set] = None) -> Optional[Dict[str, object]]:
     """Parse the leading `---` block of a markdown file.
 
     Args:
         path: File to read.
+        list_keys: Keys read as lists; defaults to LIST_KEYS (project files).
 
     Returns:
-        Flat dict of keys to strings; LIST_KEYS are always lists (a scalar
+        Flat dict of keys to strings; list keys are always lists (a scalar
         value on such a key is ignored). None when there is no frontmatter.
     """
+    list_keys = LIST_KEYS if list_keys is None else list_keys
     lines = read_text(path).split("\n")
     if not lines or lines[0].strip() != "---":
         return None
@@ -439,7 +730,7 @@ def parse_frontmatter(path: str) -> Optional[Dict[str, object]]:
         if line.strip() == "---":
             break
 
-        # List items bind to the most recent LIST_KEYS header. Checked before
+        # List items bind to the most recent list-key header. Checked before
         # KV_RE because "- date: x" would otherwise match neither and be lost.
         item = LIST_ITEM_RE.match(line)
         if list_key and item and item.group(1).strip():
@@ -452,7 +743,7 @@ def parse_frontmatter(path: str) -> Optional[Dict[str, object]]:
         if not match:
             continue
         key, value = match.group(1), match.group(2).strip()
-        if key in LIST_KEYS:
+        if key in list_keys:
             kind = list_header_kind(value)
             if kind is not None:
                 fm.setdefault(key, [])
@@ -923,10 +1214,51 @@ class Validator:
         index, files = measured  # type: ignore[misc]
         return self.size_messages(index, files)
 
+    def find_index_problems(self) -> Tuple[List[str], List[str], bool]:
+        """Checks for a generated MEMORY.md; all empty when there is no header file.
+
+        Returns:
+            (unknown_sections, missing_open_when, stale): files whose `section`
+            is not in the header (a finding: they would silently vanish), files
+            rendered with the `description` fallback (a warning), and whether
+            MEMORY.md's entry lines differ from a fresh render (a warning: a
+            line added by hand is the normal cause).
+        """
+        if header_sections(self.memory_dir) is None:
+            return [], [], False
+        text, unknown, missing = render_memory_index(self.memory_dir, self.strings)
+        # Compared as members, not as lines: group punctuation differs per
+        # locale, and a validate under another locale must not report the
+        # index as stale.
+        stale = os.path.isfile(self.index_path) and index_members(
+            read_text(self.index_path)
+        ) != index_members(text)
+        return unknown, missing, stale
+
+    def index_problem_messages(
+        self, unknown: List[str], missing: List[str], stale: bool
+    ) -> Tuple[List[Message], List[Message]]:
+        """(findings, warnings) for the generated-index checks."""
+        findings: List[Message] = []
+        warnings: List[Message] = []
+        if unknown:
+            findings.append(("err", self.strings["idx_unknown_section"]))
+            findings += [("err", f"  {item}") for item in unknown]
+        if missing:
+            warnings.append(("err", self.strings["idx_missing_open_when"]))
+            warnings += [("err", f"  {rel}") for rel in missing]
+        if stale:
+            warnings.append(("err", self.strings["idx_stale"]))
+        return findings, warnings
+
     def advisory_messages(self) -> List[Message]:
-        """Whole-directory warnings that never fail a run: stale INDEX.md, then sizes."""
+        """Whole-directory warnings that never fail a run: stale INDEX.md, index hints, sizes."""
         stale = self._guard("subindex check", self.find_stale_subindexes)
         msgs = self.stale_messages(stale) if stale else []  # type: ignore[arg-type]
+        problems = self._guard("index field check", self.find_index_problems)
+        if problems:
+            _, warnings = self.index_problem_messages(*problems)  # type: ignore[misc]
+            msgs += warnings
         return msgs + self.size_warnings()
 
     def warnings(self) -> List[Message]:
@@ -953,6 +1285,9 @@ class Validator:
         coverage = self._guard("index check", self.check_index_coverage)
         if coverage:
             msgs += self.index_messages(*coverage)  # type: ignore[misc]
+        problems = self._guard("index field check", self.find_index_problems)
+        if problems:
+            msgs += self.index_problem_messages(*problems)[0]  # type: ignore[misc]
         msgs += self.advisory_messages()
         return msgs + self.internal_messages()
 
@@ -1024,6 +1359,12 @@ class Validator:
                             "no dangling links",
                         )
                     )
+            problems = self._guard("index field check", self.find_index_problems)
+            if problems:
+                findings, _ = self.index_problem_messages(*problems)  # type: ignore[misc]
+                if findings:
+                    msgs += findings
+                    failed = True
             # Advisory: reported after the findings, never part of `failed`.
             msgs += self.advisory_messages()
         return (1 if failed else 0), msgs
@@ -1291,8 +1632,303 @@ def cmd_generate(args: argparse.Namespace) -> int:
             raise LedgerError(f"cannot write {path}: {exc}") from exc
         entries = sum(1 for line in text.splitlines() if line.startswith("- ["))
         print(f"wrote {path}: {entries} entries")
+    # MEMORY.md is generated only when the header file exists (the opt-in),
+    # and, like INDEX.md, not during an --output preview.
+    sections = header_sections(memory_dir)
+    if sections is not None and not args.output:
+        if not sections:
+            raise LedgerError(
+                f"{HEADER_NAME} has no `sections:` list; MEMORY.md was not written "
+                "(it would hold only the preamble)"
+            )
+        text, _, _ = render_memory_index(memory_dir, strings)
+        path = os.path.join(memory_dir, "MEMORY.md")
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as exc:
+            raise LedgerError(f"cannot write {path}: {exc}") from exc
+        print(f"wrote {path}: {len(index_entry_lines(text))} index lines")
     emit(Validator(memory_dir, strings, limits).warnings())
     return 0
+
+
+def parse_index_line(line: str) -> Optional[Tuple[str, List[Dict[str, str]]]]:
+    """Split one hand-written index line into (group, members).
+
+    Returns None when the line holds no parsable member. A member dict has
+    `label` (may be ""), `title`, `file`, `open_when`.
+    """
+    body = line[2:].strip() if line.startswith("- ") else line.strip()
+    first = re.search(r"\[[^\]]+\]\([\w\-/.]+\.md\)", body)
+    if not first:
+        return None
+    # Text before the first link: an optional line label, then a group name
+    # ending in a separator.
+    prefix = body[: first.start()]
+    label_match = INDEX_LABEL_RE.match(prefix)
+    line_label = label_match.group(1) if label_match else ""
+    prefix = prefix[label_match.end() :] if label_match else prefix
+    # A label directly before the first member belongs to that member.
+    member_start = first.start()
+    inner_label = INDEX_LABEL_RE.search(prefix)
+    if inner_label and prefix[inner_label.end() :].strip() == "":
+        member_start = first.start() - (len(prefix) - inner_label.start())
+        prefix = prefix[: inner_label.start()]
+    group = prefix.strip().rstrip("：:").strip()
+    members = []
+    for match in INDEX_MEMBER_RE.finditer(body, member_start):
+        ow = match.group("ow_fw") or match.group("ow_ascii") or match.group("ow_dash") or ""
+        members.append(
+            {
+                "label": match.group("label") or line_label,
+                "title": _unescape_title(match.group("title")),
+                "file": match.group("file"),
+                "open_when": ow.strip(),
+            }
+        )
+    return (group, members) if members else None
+
+
+def _insert_fields(path: str, fields: Dict[str, str], dry_run: bool = False) -> List[str]:
+    """Add missing metadata fields to a file's frontmatter as plain text.
+
+    Returns the keys that are (or, with dry_run, would be) written. Existing
+    keys are never overwritten; values are quoted when plain YAML would
+    misread them; each line keeps its own ending (new lines copy the first
+    line's) and the indentation of existing `metadata:` children is reused.
+    A file without frontmatter gets a minimal block with `name` and
+    `metadata`. The write is atomic (temp file + rename).
+
+    Raises:
+        LedgerError: the file starts with a BOM, its frontmatter never
+            closes, or `metadata:` is an inline mapping.
+    """
+    with open(path, encoding="utf-8", errors="replace", newline="") as handle:
+        text = handle.read()  # newline="" keeps CRLF visible; read_text would fold it
+    if text.startswith("﻿"):
+        raise LedgerError(f"{path}: starts with a BOM, which hides its frontmatter; not touched")
+    fm = parse_frontmatter(path) or {}
+    todo = {k: v for k, v in fields.items() if v and k not in fm}
+    if not todo:
+        return []
+    lines = text.split("\n")  # "\r" stays on CRLF lines, so each line keeps its ending
+    cr = "\r" if lines and lines[0].endswith("\r") else ""
+    stripped = [line.rstrip("\r") for line in lines]
+    if not stripped or stripped[0].strip() != "---":
+        stem = os.path.basename(path)[:-3]
+        block = ["---", f"name: {stem}", "metadata:"]
+        block += [f"  {k}: {yaml_scalar(v)}" for k, v in todo.items()]
+        block += ["---", ""]
+        new_lines = [line + cr for line in block] + lines
+    else:
+        close = next((i for i in range(1, len(stripped)) if stripped[i].strip() == "---"), None)
+        if close is None:
+            raise LedgerError(f"{path}: frontmatter never closes; not touched")
+        meta = next(
+            (i for i in range(1, close) if re.match(r"^metadata:\s*(#.*)?$", stripped[i])), None
+        )
+        inline = next((i for i in range(1, close) if stripped[i].startswith("metadata:")), None)
+        if meta is None and inline is not None:
+            raise LedgerError(f"{path}: `metadata:` is an inline value; add the fields by hand")
+        indent = "  "
+        if meta is not None:
+            # Reuse the indentation of the first real child, skipping blank or comment lines.
+            for j in range(meta + 1, close):
+                nxt = stripped[j]
+                if not nxt.strip() or nxt.lstrip().startswith("#"):
+                    continue
+                lead = len(nxt) - len(nxt.lstrip(" "))
+                if lead and KV_RE.match(nxt):
+                    indent = " " * lead
+                break
+            at = meta + 1
+        else:
+            lines.insert(close, "metadata:" + cr)
+            at = close + 1
+        new_lines = list(lines)
+        new_lines[at:at] = [f"{indent}{k}: {yaml_scalar(v)}{cr}" for k, v in todo.items()]
+    if dry_run:
+        return list(todo)
+    tmp = path + ".memory-ledger.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as handle:
+        handle.write("\n".join(new_lines))
+    os.replace(tmp, path)
+    return list(todo)
+
+
+def cmd_migrate_index(args: argparse.Namespace) -> int:
+    """Turn a hand-written MEMORY.md into MEMORY.header.md plus per-file fields."""
+    memory_dir = resolve_memory_dir(args.memory_dir)
+    strings = resolve_locale(args.locale)
+    index_path = os.path.join(memory_dir, "MEMORY.md")
+    header_path = os.path.join(memory_dir, HEADER_NAME)
+    if not os.path.isfile(index_path):
+        raise LedgerError("no MEMORY.md to migrate")
+    if os.path.isfile(header_path):
+        raise LedgerError(
+            f"{HEADER_NAME} already exists, so MEMORY.md is already generated; "
+            "remove the header to migrate again (fields already present are kept)"
+        )
+    original = read_text(index_path)
+
+    preamble: List[str] = []
+    sections: List[str] = []
+    plan: Dict[str, Dict[str, str]] = {}  # rel -> fields
+    hand_labels: Dict[str, str] = {}  # rel -> label written by hand, if any
+    unparsed: List[str] = []  # lines (or members) that need a human
+    skipped: List[str] = []  # non-entry lines inside sections, dropped from the index
+    pinned: List[Tuple[str, str]] = []  # (section, line) kept verbatim via the header
+    root = os.path.realpath(memory_dir)
+    current: Optional[str] = None
+    for line in original.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            if current not in sections:
+                sections.append(current)
+            continue
+        if current is None:
+            preamble.append(line)
+            continue
+        if not line.strip():
+            continue
+        if not line.startswith("- "):
+            skipped.append(line)
+            continue
+        parsed = parse_index_line(line)
+        if not parsed:
+            unparsed.append(line)
+            continue
+        group, members = parsed
+        links = line.count("](")
+        if len(members) < links:
+            unparsed.append(f"{line}  <- only {len(members)} of {links} links parsed")
+        tagged = 0
+        exempt = 0
+        for member in members:
+            rel = os.path.normpath(member["file"])
+            full = os.path.join(memory_dir, rel)
+            if (
+                os.path.isabs(member["file"])
+                or rel.startswith("..")
+                or not os.path.realpath(full).startswith(root + os.sep)
+            ):
+                unparsed.append(f"{line}  <- {member['file']} is outside the memory dir")
+                continue
+            if os.path.basename(rel) in NON_INDEXED_FILES:
+                exempt += 1
+                continue
+            if not os.path.isfile(full):
+                unparsed.append(f"{line}  <- missing file {rel}")
+                continue
+            fields = {"section": current, "title": member["title"], "open_when": member["open_when"]}
+            if group:
+                fields["group"] = group
+            if rel in plan:
+                unparsed.append(f"{line}  <- {rel} already indexed elsewhere")
+                continue
+            plan[rel] = fields
+            if member["label"]:
+                hand_labels[rel] = member["label"]
+            tagged += 1
+        if exempt and tagged == 0 and exempt == len(members):
+            pinned.append((current, line))  # e.g. a pointer at a generated INDEX.md
+        elif exempt and tagged:
+            unparsed.append(
+                f"{line}  <- mixes a pointer at a generated file with tagged files; "
+                "add the pointer to `pinned:` by hand"
+            )
+    if not sections:
+        raise LedgerError("MEMORY.md has no `## ` sections; nothing to migrate")
+
+    print(f"{len(sections)} sections, {len(plan)} files to tag, {len(unparsed)} line(s) needing "
+          f"attention, {len(skipped)} non-entry line(s) dropped, "
+          f"{len(pinned)} line(s) pinned verbatim via {HEADER_NAME}")
+    for line in unparsed:
+        print(f"attention: {line}")
+    for line in skipped:
+        print(f"dropped:   {line}")
+    for section, line in pinned:
+        print(f"pinned [{section}]: {line}")
+    for rel in sorted(hand_labels):
+        path = os.path.join(memory_dir, rel)
+        derived = index_label(memory_dir, path, parse_frontmatter(path) or {})
+        if derived != hand_labels[rel]:
+            print(f"label mismatch: {rel} is [{hand_labels[rel]}] by hand but [{derived}] by its "
+                  f"`type`/directory; fix `type` or accept the generated label")
+    # Pre-flight every file (BOM, unclosed frontmatter, inline metadata) so a
+    # refusal surfaces before anything is written — also in --dry-run.
+    for rel in sorted(plan):
+        _insert_fields(os.path.join(memory_dir, rel), plan[rel], dry_run=True)
+    if args.dry_run:
+        for rel in sorted(plan):
+            print(f"{rel}: " + ", ".join(f"{k}={v!r}" for k, v in plan[rel].items()))
+        print("dry run: nothing written")
+        return 0
+
+    # Files first, header last: the header is the opt-in switch, so a failure
+    # half-way leaves the directory still hand-indexed and the command rerunnable
+    # (existing keys are never re-inserted).
+    written = 0
+    for rel in sorted(plan):
+        try:
+            keys = _insert_fields(os.path.join(memory_dir, rel), plan[rel])
+        except OSError as exc:
+            raise LedgerError(
+                f"cannot write {rel}: {exc}; {written} file(s) already tagged, no header "
+                "written yet — fix the cause and rerun (tagged files are skipped)"
+            ) from exc
+        if keys:
+            written += 1
+    header = "---\nsections:\n" + "".join(f"  - {yaml_scalar(s)}\n" for s in sections)
+    if pinned:
+        header += "pinned:\n" + "".join(f"  - {yaml_scalar(f'{s} | {line}')}\n" for s, line in pinned)
+    header += "---\n"
+    body = "\n".join(preamble).rstrip("\n") + "\n"
+    with open(header_path, "w", encoding="utf-8") as handle:
+        handle.write(header + body)
+    print(f"tagged {written} file(s); wrote {header_path}")
+
+    rendered, _, _ = render_memory_index(memory_dir, strings)
+    before = index_members(original)
+    after = index_members(rendered)
+    for item in sorted(before - after):
+        print(f"- only in hand-written MEMORY.md: {item}")
+    for item in sorted(after - before):
+        print(f"+ only in generated index:       {item}")
+    if before == after:
+        print("generated index lists the same members (file, title, trigger, group) as MEMORY.md")
+    else:
+        print("differences above are real; ordering inside a line and labels are not compared")
+    print(
+        "MEMORY.md itself was not changed; run `memory-ledger generate` to write it "
+        "(this also refreshes generated INDEX.md files, whose titles may have changed)."
+    )
+    return 0
+
+
+def index_members(text: str) -> set:
+    """Every (section, file, title, open_when, group) an index's entry lines hold.
+
+    Order inside a line and labels are ignored on purpose: the generated
+    index sorts members and always labels them, the hand-written one may not,
+    and those differences are noise (label mismatches are reported separately).
+    """
+    found = set()
+    section = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if not line.startswith("- "):
+            continue
+        parsed = parse_index_line(line.rstrip())
+        if not parsed:
+            continue
+        group, members = parsed
+        for member in members:
+            found.add((section, member["file"], member["title"], member["open_when"], group))
+    return found
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
@@ -1391,6 +2027,16 @@ def build_parser() -> argparse.ArgumentParser:
         "files", nargs="*", help="limit the check to these files (skips index and size checks)"
     )
     val.set_defaults(func=cmd_validate)
+
+    mig = sub.add_parser(
+        "migrate-index",
+        help="turn a hand-written MEMORY.md into MEMORY.header.md plus per-file "
+        "section/title/open_when/group fields (MEMORY.md is left untouched)",
+    )
+    mig.add_argument("--memory-dir", help=f"memory directory (env: {ENV_DIR})")
+    mig.add_argument("--locale", help=f"en or zh-TW (env: {ENV_LOCALE}, default en)")
+    mig.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
+    mig.set_defaults(func=cmd_migrate_index)
 
     hook = sub.add_parser("hook", help="PostToolUse hook; reads JSON on stdin")
     hook.set_defaults(func=cmd_hook)
