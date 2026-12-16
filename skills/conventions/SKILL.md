@@ -86,8 +86,10 @@ Never edit it by hand. Change the frontmatter, then run `memory-ledger generate`
 ## Size warnings
 
 - `MEMORY.md` is loaded into every session, so every line in it is paid on every turn. The unscoped validate warns when it exceeds 120 lines or 24576 bytes (`--index-max-lines` / `--index-max-bytes`, or the matching `MEMORY_LEDGER_*` variables; 0 disables).
-- A memory file over 100 lines (`--file-max-lines`) is usually a progress log. Condense it: keep the current state, each decision with its reason, and pointers to where the history lives; drop the step-by-step narrative. Only files linked from `MEMORY.md` are measured, because a closed project reachable only through `archive_index.md` is never loaded unless opened on purpose.
-- Size warnings never change the exit code and the hook never runs them. Treat a warning as a prompt to condense at the next natural boundary (a stage closing, a project going terminal), not as something to silence immediately.
+- A memory file over 20480 bytes (`--file-max-bytes`) or 100 lines (`--file-max-lines`) is usually a progress log. The two limits are independent; bytes are the better measure, and setting the line limit to 0 relies on them alone. Only files linked from `MEMORY.md` are measured, because a closed project reachable only through `archive_index.md` is never loaded unless opened on purpose.
+- A closed project over the limit: condense it. Keep the current state, each decision with its reason, and pointers to where the history lives; drop the step-by-step narrative.
+- An open project over the limit: relocate instead of deleting. Move the sections of finished stages verbatim into a cold companion file (`<name>_stage_log.md`, `type: project`, a terminal `status`, no `section`, no checkpoints), link it from `archive_index.md` only, and leave a section in the main file that says when to open which part of it. Check that the cold file's body equals the removed lines. Never move a section that a checkpoint or an unmet exit condition names, and before moving, search the other files for references to the section headings.
+- Size warnings never change the exit code and the hook never runs them. Treat a warning as a prompt to act at the next natural boundary (a stage closing, a project going terminal), not as something to silence immediately.
 
 ## Validator and hook
 

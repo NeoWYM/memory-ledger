@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- Per-file byte limit: the unscoped `validate` and `generate` warn when a file linked from `MEMORY.md` (or a generated `INDEX.md`) exceeds 20480 bytes. Tune or disable with `--file-max-bytes` or `MEMORY_LEDGER_FILE_MAX_BYTES` (`0` disables). The line limit is unchanged and independent, so a file can be listed under both. Line counts miss files made of few, very long lines and flag small hard-wrapped ones; bytes do neither.
+- The byte warning names the remedy: for a project still open, move the sections of finished stages verbatim to a cold companion file (terminal status, linked only from `archive_index.md`) and leave a pointer; condense a closed one. The README and the `memory-ledger:conventions` skill describe the steps and what must not be moved.
+
+### Upgrading from 0.3.x
+
+- Nothing to change. Expect a new warning for files over 20480 bytes that the line limit did not catch. To rely on bytes alone, set `--file-max-lines 0` or `MEMORY_LEDGER_FILE_MAX_LINES=0`.
+
 ## [0.3.0] - 2026-11-04
 
 ### Added

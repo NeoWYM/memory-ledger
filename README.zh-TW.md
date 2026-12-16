@@ -81,8 +81,20 @@ memory-ledger hook          # 從 stdin 讀取 PostToolUse JSON
 | `--index-max-lines` | `MEMORY_LEDGER_INDEX_MAX_LINES` | 120 | `MEMORY.md` 的行數 |
 | `--index-max-bytes` | `MEMORY_LEDGER_INDEX_MAX_BYTES` | 24576 | `MEMORY.md` 的位元組數 |
 | `--file-max-lines` | `MEMORY_LEDGER_FILE_MAX_LINES` | 100 | `MEMORY.md` 連到的每個檔案的行數 |
+| `--file-max-bytes` | `MEMORY_LEDGER_FILE_MAX_BYTES` | 20480 | `MEMORY.md` 連到的每個檔案的位元組數 |
 
 `0` 代表停用；旗標優先於環境變數。只量 `MEMORY.md`（或下節的產生式 `INDEX.md`）連到的檔案：只能從 `archive_index.md` 走到的已結案專案，除非有人刻意打開否則不會被載入，長度沒有成本。Hook 不跑尺寸掃描。
+
+兩個單檔上限各自獨立，同一個檔可能兩邊都被列出。位元組比較能反映讀一個檔的成本：硬換行的小檔會超過行數上限，每行很長的大檔卻永遠不會。只想看位元組就設 `--file-max-lines 0`。
+
+超過上限的檔怎麼處理，要看專案結案了沒。已結案的就濃縮。未結案的通常濃縮不了：過程紀錄裡還夾著之後會用到的識別碼與注意事項。這時改用搬移：
+
+- 把已結束階段的節原文剪到冷檔（例如 `project_x_stage_log.md`），冷檔寫終止的 `status`、不寫 `section`，只從 `archive_index.md` 連。
+- 主檔留一小節指路，寫明哪種情境該開冷檔的哪一部分。
+- 用機械方式核對：冷檔內文等於被移走的那些行，`validate` 仍然通過。
+- 查核點或未滿足的退出條件指到的節不要搬；冷檔不寫查核點。
+
+這樣不刪任何內容，主檔縮到只剩現況。兩個檔合計會比原來大，省的是只需要主檔的那些 session。
 
 ## 子索引
 
@@ -158,7 +170,7 @@ memory-ledger generate --memory-dir DIR                  # 寫出 MEMORY.md
 
 ## 升級
 
-見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。
+見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。0.4.0 不需要：只多一個單檔位元組警告。
 
 ## 開發
 

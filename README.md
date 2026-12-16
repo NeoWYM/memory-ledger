@@ -81,8 +81,20 @@ memory-ledger hook          # reads PostToolUse JSON on stdin
 | `--index-max-lines` | `MEMORY_LEDGER_INDEX_MAX_LINES` | 120 | lines in `MEMORY.md` |
 | `--index-max-bytes` | `MEMORY_LEDGER_INDEX_MAX_BYTES` | 24576 | bytes in `MEMORY.md` |
 | `--file-max-lines` | `MEMORY_LEDGER_FILE_MAX_LINES` | 100 | lines in each file linked from `MEMORY.md` |
+| `--file-max-bytes` | `MEMORY_LEDGER_FILE_MAX_BYTES` | 20480 | bytes in each file linked from `MEMORY.md` |
 
 `0` disables a limit; a flag wins over the variable. Only files linked from `MEMORY.md` (or a generated `INDEX.md`, see below) are measured: a closed project reachable through `archive_index.md` alone is never loaded unless someone opens it, so its length costs nothing. The hook never runs the size sweep.
+
+The two per-file limits are independent, and a file can be listed under both. Bytes are the better measure of what a file costs to read: a hard-wrapped small file trips the line limit, while a file of very long lines never does. Set `--file-max-lines 0` to rely on bytes alone.
+
+What to do with a file over the limit depends on whether its project is closed. A closed one should be condensed. An open one usually cannot be: its history still carries identifiers and caveats that someone will need. Move it instead:
+
+- Cut the sections of finished stages, verbatim, into a cold companion file (for example `project_x_stage_log.md`) with a terminal `status` and no `section`, and link that file from `archive_index.md` only.
+- Leave a short section in the main file that says which situation calls for which part of the cold file.
+- Check the move mechanically: the cold file's body equals the lines removed, and `validate` still passes.
+- Do not move a section that a checkpoint or an unmet exit condition refers to, and give the cold file no checkpoints.
+
+Nothing is deleted, and the main file shrinks to its current state. The two files together are larger than the original; the saving is in sessions that only need the main file.
 
 ## Sub-indexes
 
@@ -158,7 +170,7 @@ memory-ledger generate --memory-dir DIR                  # writes MEMORY.md
 
 ## Upgrading
 
-See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that.
+See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that. 0.4.0 needs nothing: it adds a per-file byte warning.
 
 ## Development
 

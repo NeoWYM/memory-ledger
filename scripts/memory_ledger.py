@@ -143,9 +143,13 @@ SUBINDEX_DIR_RE = re.compile(r"^[\w\-/]+$")
 DEFAULT_INDEX_MAX_LINES = 120
 DEFAULT_INDEX_MAX_BYTES = 24576
 DEFAULT_FILE_MAX_LINES = 100
+# Bytes are the better per-file measure: a hard-wrapped small file trips the
+# line limit while a file of very long lines never does.
+DEFAULT_FILE_MAX_BYTES = 20480
 ENV_INDEX_MAX_LINES = "MEMORY_LEDGER_INDEX_MAX_LINES"
 ENV_INDEX_MAX_BYTES = "MEMORY_LEDGER_INDEX_MAX_BYTES"
 ENV_FILE_MAX_LINES = "MEMORY_LEDGER_FILE_MAX_LINES"
+ENV_FILE_MAX_BYTES = "MEMORY_LEDGER_FILE_MAX_BYTES"
 
 # An unindented list item, which the parser would silently drop.
 ZERO_INDENT_ITEM_RE = re.compile(r"^-\s+\S")
@@ -208,6 +212,11 @@ LOCALES: Dict[str, Dict[str, str]] = {
         "size_files": (
             "size warning: file(s) over {max} lines — condense them (keep decisions and "
             "current state, drop the narrative):"
+        ),
+        "size_files_bytes": (
+            "size warning: file(s) over {max} bytes — for a project still open, move the "
+            "sections of finished stages verbatim to a cold companion file (terminal status, "
+            "linked only from archive_index.md) and leave a pointer; condense a closed one:"
         ),
         "subindex_title": "# Index: {dir}/",
         "subindex_banner": (
@@ -274,6 +283,10 @@ LOCALES: Dict[str, Dict[str, str]] = {
             "——它每個 session 都會載入；把已結案條目搬到 archive_index.md，或精簡觸發語"
         ),
         "size_files": "尺寸警告：下列檔案超過 {max} 行——請濃縮（留決策與現況，刪過程敘事）：",
+        "size_files_bytes": (
+            "尺寸警告：下列檔案超過 {max} bytes——未結案的專案，把已結束階段的節原文搬到冷檔"
+            "（終止狀態、只從 archive_index.md 連）並在主檔留指路；已結案的就濃縮："
+        ),
         "subindex_title": "# 索引：{dir}/",
         "subindex_banner": (
             "> 本檔由 `memory-ledger generate` 從 `{dir}/` 底下的檔案產生。"
@@ -639,6 +652,7 @@ class SizeLimits:
     index_max_lines: int = DEFAULT_INDEX_MAX_LINES
     index_max_bytes: int = DEFAULT_INDEX_MAX_BYTES
     file_max_lines: int = DEFAULT_FILE_MAX_LINES
+    file_max_bytes: int = DEFAULT_FILE_MAX_BYTES
 
 
 def count_lines(text: str) -> int:
@@ -1021,16 +1035,20 @@ class Validator:
         )
         return unindexed, dangling
 
-    def find_oversized(self) -> Tuple[Optional[Tuple[int, int]], List[Tuple[str, int]]]:
+    def find_oversized(
+        self,
+    ) -> Tuple[Optional[Tuple[int, int]], List[Tuple[str, int]], List[Tuple[str, int]]]:
         """Measure MEMORY.md and every memory file against the size limits.
 
         Whole-directory property (the index is one file; the per-file limit
         is only meaningful as a sweep), so only the unscoped run uses it.
 
         Returns:
-            (index, files): index is (lines, bytes) of MEMORY.md when either
-            exceeds its limit, else None; files is a sorted list of
-            (relative path, lines) for memory files over the per-file limit.
+            (index, files, heavy): index is (lines, bytes) of MEMORY.md when
+            either exceeds its limit, else None; files is a sorted list of
+            (relative path, lines) for memory files over the per-file line
+            limit; heavy is the same for (relative path, bytes) over the
+            per-file byte limit. A file may appear in both lists.
             Only files still linked from MEMORY.md are measured: a closed
             project reachable only through archive_index.md is never loaded
             unless someone opens it on purpose, so its length costs nothing.
@@ -1047,17 +1065,23 @@ class Validator:
                 index = (lines, size)
 
         files: List[Tuple[str, int]] = []
-        if lim.file_max_lines and os.path.isfile(self.index_path):
+        heavy: List[Tuple[str, int]] = []
+        if (lim.file_max_lines or lim.file_max_bytes) and os.path.isfile(self.index_path):
             for rel in sorted(self._index_links(include_archive=False)):
                 path = os.path.join(self.memory_dir, rel)
                 if not os.path.isfile(path):
                     continue  # dangling: reported by the index check
                 if self._is_exempt(path):
                     continue
-                lines = count_lines(read_text(path))
-                if lines > lim.file_max_lines:
-                    files.append((rel, lines))
-        return index, files
+                if lim.file_max_lines:
+                    lines = count_lines(read_text(path))
+                    if lines > lim.file_max_lines:
+                        files.append((rel, lines))
+                if lim.file_max_bytes:
+                    size = os.path.getsize(path)
+                    if size > lim.file_max_bytes:
+                        heavy.append((rel, size))
+        return index, files, heavy
 
     def _wikilink_targets(self) -> set:
         """Every name a `[[link]]` may resolve to, with `-` normalised to `_`.
@@ -1184,9 +1208,21 @@ class Validator:
         return msgs
 
     def size_messages(
-        self, index: Optional[Tuple[int, int]], files: List[Tuple[str, int]]
+        self,
+        index: Optional[Tuple[int, int]],
+        files: List[Tuple[str, int]],
+        heavy: Optional[List[Tuple[str, int]]] = None,
     ) -> List[Message]:
-        """Render size warnings. They go to stderr but never change the exit code."""
+        """Render size warnings. They go to stderr but never change the exit code.
+
+        Args:
+            index: (lines, bytes) of MEMORY.md when it is over a limit, else None.
+            files: (relative path, lines) for files over the per-file line limit.
+            heavy: (relative path, bytes) for files over the per-file byte limit.
+
+        Returns:
+            The warning messages, all on the "err" stream.
+        """
         msgs: List[Message] = []
         if index:
             msgs.append(
@@ -1204,6 +1240,11 @@ class Validator:
         if files:
             msgs.append(("err", self.strings["size_files"].format(max=self.limits.file_max_lines)))
             msgs += [("err", f"  {rel} ({lines} lines)") for rel, lines in files]
+        if heavy:
+            msgs.append(
+                ("err", self.strings["size_files_bytes"].format(max=self.limits.file_max_bytes))
+            )
+            msgs += [("err", f"  {rel} ({size} bytes)") for rel, size in heavy]
         return msgs
 
     def size_warnings(self) -> List[Message]:
@@ -1211,8 +1252,8 @@ class Validator:
         measured = self._guard("size check", self.find_oversized)
         if measured is None:
             return []
-        index, files = measured  # type: ignore[misc]
-        return self.size_messages(index, files)
+        index, files, heavy = measured  # type: ignore[misc]
+        return self.size_messages(index, files, heavy)
 
     def find_index_problems(self) -> Tuple[List[str], List[str], bool]:
         """Checks for a generated MEMORY.md; all empty when there is no header file.
@@ -1552,11 +1593,14 @@ def resolve_limits(args: argparse.Namespace) -> SizeLimits:
             args.index_max_bytes, ENV_INDEX_MAX_BYTES, DEFAULT_INDEX_MAX_BYTES
         ),
         file_max_lines=resolve_limit(args.file_max_lines, ENV_FILE_MAX_LINES, DEFAULT_FILE_MAX_LINES),
+        file_max_bytes=resolve_limit(
+            args.file_max_bytes, ENV_FILE_MAX_BYTES, DEFAULT_FILE_MAX_BYTES
+        ),
     )
 
 
 def add_size_flags(parser: argparse.ArgumentParser) -> None:
-    """Attach the three size-limit flags shared by generate and validate."""
+    """Attach the four size-limit flags shared by generate and validate."""
     parser.add_argument(
         "--index-max-lines",
         type=int,
@@ -1574,6 +1618,12 @@ def add_size_flags(parser: argparse.ArgumentParser) -> None:
         type=int,
         help=f"warn when any memory file exceeds this many lines (env: {ENV_FILE_MAX_LINES}, "
         f"default {DEFAULT_FILE_MAX_LINES}, 0 disables)",
+    )
+    parser.add_argument(
+        "--file-max-bytes",
+        type=int,
+        help=f"warn when any memory file exceeds this many bytes (env: {ENV_FILE_MAX_BYTES}, "
+        f"default {DEFAULT_FILE_MAX_BYTES}, 0 disables)",
     )
 
 
