@@ -1,6 +1,6 @@
 ---
 name: conventions
-description: Conventions for tracking project progress in Claude Code auto-memory with status, observe_until, checkpoints and chores frontmatter, the generated dashboard.md, the archive index and wikilinks. Use when creating or updating a project memory file, closing a project, or when the memory-ledger hook or validator reports a finding.
+description: Conventions for tracking project progress in Claude Code auto-memory with status, observe_until, checkpoints, chores and leftovers frontmatter, the generated dashboard.md, the archive index and wikilinks. Use when creating or updating a project memory file, closing a project, or when the memory-ledger hook or validator reports a finding.
 ---
 
 # memory-ledger conventions
@@ -16,7 +16,7 @@ memory-ledger generate --memory-dir "<dir>"
 memory-ledger validate --memory-dir "<dir>"
 ```
 
-Output language is `en` by default; set `MEMORY_LEDGER_LOCALE=zh-TW` or pass `--locale` for Traditional Chinese.
+Output language is `en` by default; set `MEMORY_LEDGER_LOCALE=zh-TW` or pass `--locale` for Traditional Chinese. Optionally set `MEMORY_LEDGER_HOOK_LOG` to an absolute (or `~/`) file path (a relative path writes nothing) to have the PostToolUse hook append one JSON line (`ts`, `file`, `result`, `findings`) per validated project file.
 
 ## Frontmatter on `type: project` files
 
@@ -34,6 +34,8 @@ metadata:
     - 2026-11-20 | verify the first scheduled run produced output
   chores:
     - remove the temporary branch
+  leftovers:
+    - ~/work/tasks/example/
 ---
 ```
 
@@ -47,13 +49,14 @@ metadata:
    `done` and `superseded` are terminal: they leave the dashboard, and the terminal check runs before the `observe_until` check, so a stale deadline cannot resurrect a closed project. Any other value (for example `open` or `closed`) makes the project silently vanish from the dashboard, which is why the validator rejects it.
 2. `observe_until` (`YYYY-MM-DD`) is the project's own observation window. A project has at most one. It is compared with today's date by the script, not by eye.
 3. Dates for sub-items go in `checkpoints`, never in `observe_until`. Each item is `YYYY-MM-DD | what to check`. Borrowing `observe_until` for one lagging sub-item misreports the whole project's window; a date written only in the body is invisible to the dashboard and never comes due. A checkpoint whose date does not parse never comes due either, so the validator rejects it. When a checkpoint is checked, delete the line (record the conclusion in the body) or move it to the next date.
-4. Undated leftovers go in `chores`, one line each. A chore is a single action that is already decided, has a known method, and can be done at any time without changing the outcome. All three must hold:
+4. Undated to-dos go in `chores`, one line each. A chore is a single action that is already decided, has a known method, and can be done at any time without changing the outcome. All three must hold:
    - no decision: otherwise open a `todo` project;
    - no timing: otherwise use a checkpoint;
    - no result to interpret: if doing it produces a number or a PASS/FAIL, it is a check, so use a checkpoint.
 
-   Chores are rendered even for terminal projects, because a finished project's leftovers are the ones most likely to be forgotten. Do not turn the section into a task list; implementation steps belong in the body. Chores rot silently because nothing expires them, so write each with a one-line way to verify it is still undone, and verify before acting on one. To finish a chore, delete the line from the frontmatter and regenerate; never tick anything in `dashboard.md`.
-5. Loose to-dos with no project to attach to get a small project file with `status: todo`. `dashboard.md` holds links and one-line summaries only; it is never a content store.
+   Chores are rendered even for terminal projects, because a finished project's loose ends are the ones most likely to be forgotten. Do not turn the section into a task list; implementation steps belong in the body. Chores rot silently because nothing expires them, so write each with a one-line way to verify it is still undone, and verify before acting on one. To finish a chore, delete the line from the frontmatter and regenerate; never tick anything in `dashboard.md`.
+5. Paths that should disappear after closing go in `leftovers`, filled in when you close the project (`done` or `superseded`; items under any other status are not listed). Use absolute paths or `~/...`; a relative path is a validator finding. List what you expect to be removed, such as a scratch working directory (`~/work/tasks/example/`) or one large artifact (`/srv/data/big-export.csv`), not a whole directory you intend to keep. While a listed path exists, the dashboard shows one line for it in the chores section and counts it; once the path is gone the line disappears on the next `generate`, so there is nothing to delete or tick. Unlike a chore it needs no verification line: the dashboard checks the filesystem itself.
+6. Loose to-dos with no project to attach to get a small project file with `status: todo`. `dashboard.md` holds links and one-line summaries only; it is never a content store.
 
 ## dashboard.md is generated
 

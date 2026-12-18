@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """memory-ledger: dashboard generator, validator and hook for Claude Code memory.
 
-Source of truth is the `status` / `observe_until` / `checkpoints` / `chores`
-frontmatter of each `project_*.md` file in a memory directory. `dashboard.md`
+Source of truth is the `status` / `observe_until` / `checkpoints` / `chores` /
+`leftovers` frontmatter of each `project_*.md` file in a memory directory. `dashboard.md`
 is a generated view: edit the frontmatter and regenerate, never hand-edit.
 
 Subcommands:
@@ -23,11 +23,12 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 ENV_DIR = "MEMORY_LEDGER_DIR"
 ENV_LOCALE = "MEMORY_LEDGER_LOCALE"
+ENV_HOOK_LOG = "MEMORY_LEDGER_HOOK_LOG"
 DEFAULT_LOCALE = "en"
 
 KV_RE = re.compile(r"^\s*([a-zA-Z_]+):\s*(.*)$")
@@ -38,7 +39,7 @@ LIST_ITEM_RE = re.compile(r"^\s+-\s+(.*)$")
 # Frontmatter keys parsed as lists rather than scalars. Any other key keeps the
 # flat key/value treatment, including `metadata:` whose indented children are
 # deliberately flattened into the top level (that is how `status` is read).
-LIST_KEYS = {"checkpoints", "chores"}
+LIST_KEYS = {"checkpoints", "chores", "leftovers"}
 
 # List keys of MEMORY.header.md only. Kept apart from LIST_KEYS so a project
 # file that happens to use `sections:` or `pinned:` as a scalar is treated
@@ -196,6 +197,11 @@ LOCALES: Dict[str, Dict[str, str]] = {
             "checkpoints/chores given a scalar value — it is silently ignored; put each "
             "item on its own indented `- ` line (or use `[]` for none):"
         ),
+        "leftover_hint": " (leftover path still exists)",
+        "relative_leftover": (
+            "`leftovers` item(s) that are not absolute paths — a relative path resolves "
+            "against the caller's working directory (use an absolute path or `~/...`):"
+        ),
         "not_project": (
             "project_*.md file(s) without `type: project` frontmatter — invisible to "
             "the dashboard and the validator:"
@@ -271,6 +277,11 @@ LOCALES: Dict[str, Dict[str, str]] = {
         "scalar_list": (
             "checkpoints/chores 被給了純量值——會被靜默忽略；請改成每項各自一行縮排的 `- `"
             "（沒有項目就寫 `[]`）："
+        ),
+        "leftover_hint": "（遺留路徑仍存在）",
+        "relative_leftover": (
+            "`leftovers` 有非絕對路徑的項目——相對路徑會依呼叫者的工作目錄解析"
+            "（請改用絕對路徑或 `~/...`）："
         ),
         "not_project": (
             "project_*.md 檔缺少 `type: project` frontmatter——dashboard 與驗證器都看不到它："
@@ -700,6 +711,23 @@ def list_header_kind(value: str) -> Optional[str]:
     return None
 
 
+LEFTOVER_COMMENT_RE = re.compile(r"\s+#.*$")
+
+
+def strip_leftover_comment(raw: str) -> str:
+    """Drop a YAML trailing comment (whitespace then `#`) from a `leftovers` item.
+
+    The list parser unquotes before comments are known, so a quoted path followed
+    by a comment still carries its quotes here; unquote again after stripping.
+    """
+    return unquote(LEFTOVER_COMMENT_RE.sub("", raw).strip())
+
+
+def expand_leftover(raw: str) -> str:
+    """Strip a trailing comment, then expand a leading `~` (uses $HOME on POSIX)."""
+    return os.path.expanduser(strip_leftover_comment(raw))
+
+
 def format_overdue(strings: Dict[str, str], days: int) -> str:
     """Render the overdue suffix with a correctly pluralised unit."""
     return strings["overdue"].format(days=days, unit="day" if days == 1 else "days")
@@ -891,7 +919,7 @@ class Validator:
 
         Returns:
             (zero_indent, scalar): unindented `- item` lines under an open
-            `checkpoints:`/`chores:` key, and `checkpoints:`/`chores:` lines that
+            `checkpoints:`/`chores:`/`leftovers:` key, and such lines that
             carry a scalar value instead of a list. Triples are (filename,
             1-based line number, stripped line).
         """
@@ -919,7 +947,7 @@ class Validator:
     def find_zero_indent_items(
         self, paths: Optional[Sequence[str]] = None
     ) -> List[Tuple[str, int, str]]:
-        """Collect unindented `- item` lines under a `checkpoints:`/`chores:` key.
+        """Collect unindented `- item` lines under a list key (checkpoints/chores/leftovers).
 
         The parser only binds indented items to a list key, so an unindented
         item is valid YAML but would be silently dropped from the dashboard.
@@ -935,7 +963,7 @@ class Validator:
     def find_scalar_list_values(
         self, paths: Optional[Sequence[str]] = None
     ) -> List[Tuple[str, int, str]]:
-        """Collect `checkpoints:`/`chores:` lines holding a scalar, not a list.
+        """Collect list-key lines (checkpoints/chores/leftovers) holding a scalar.
 
         Such a value is ignored by the parser, so the entry would never come
         due. `[]` and `key:  # comment` are valid empty lists and not reported.
@@ -947,6 +975,27 @@ class Validator:
             (filename, 1-based line number, stripped line) triples.
         """
         return self._scan_list_problems(paths)[1]
+
+    def find_relative_leftovers(
+        self, paths: Optional[Sequence[str]] = None
+    ) -> List[Tuple[str, str]]:
+        """Collect `leftovers` items that are not absolute after `~` expansion.
+
+        A relative path would be checked against whatever directory the caller
+        happens to run in, so the dashboard line would flicker.
+
+        Args:
+            paths: Files to check. Defaults to every project_*.md.
+
+        Returns:
+            (filename, raw item) pairs, sorted by filename.
+        """
+        relative = []
+        for path, fm in self._project_frontmatters(paths):
+            for raw in fm.get("leftovers", []):  # type: ignore[union-attr]
+                if not os.path.isabs(expand_leftover(raw)):
+                    relative.append((os.path.basename(path), raw))
+        return relative
 
     def find_untyped_project_files(self) -> List[str]:
         """Collect top-level project_*.md files that lack `type: project`.
@@ -1170,6 +1219,12 @@ class Validator:
         msgs += [("err", f"  {fname}:{number}: {raw}") for fname, number, raw in items]
         return msgs
 
+    def relative_leftover_messages(self, items: List[Tuple[str, str]]) -> List[Message]:
+        """Format relative `leftovers` path findings."""
+        msgs: List[Message] = [("err", self.strings["relative_leftover"])]
+        msgs += [("err", f"  {fname}: - {raw}") for fname, raw in items]
+        return msgs
+
     def untyped_messages(self, names: List[str]) -> List[Message]:
         """Format findings for project_*.md files without `type: project`."""
         msgs: List[Message] = [("err", self.strings["not_project"])]
@@ -1317,6 +1372,9 @@ class Validator:
         scalars = self._guard("list value check", self.find_scalar_list_values)
         if scalars:
             msgs += self.scalar_list_messages(scalars)  # type: ignore[arg-type]
+        relative = self._guard("leftovers path check", self.find_relative_leftovers)
+        if relative:
+            msgs += self.relative_leftover_messages(relative)  # type: ignore[arg-type]
         untyped = self._guard("project type check", self.find_untyped_project_files)
         if untyped:
             msgs += self.untyped_messages(untyped)  # type: ignore[arg-type]
@@ -1370,6 +1428,11 @@ class Validator:
         scalars = self._guard("list value check", self.find_scalar_list_values, paths)
         if scalars:
             msgs += self.scalar_list_messages(scalars)  # type: ignore[arg-type]
+            failed = True
+
+        relative = self._guard("leftovers path check", self.find_relative_leftovers, paths)
+        if relative:
+            msgs += self.relative_leftover_messages(relative)  # type: ignore[arg-type]
             failed = True
 
         if paths is None:
@@ -1479,6 +1542,17 @@ class DashboardBuilder:
             # Terminal states are skipped before the observe_until branch so a
             # stale deadline on a finished project cannot resurrect it.
             if status in TERMINAL_STATUSES:
+                # Only a closed project's leftovers are listed, and only while
+                # the path still exists; the line disappears with the path.
+                # Only absolute paths are checked, so the line never depends on
+                # the caller's working directory (validate reports the rest).
+                for raw in fm.get("leftovers", []):  # type: ignore[union-attr]
+                    expanded = expand_leftover(raw)
+                    if os.path.isabs(expanded) and os.path.exists(expanded):
+                        shown = strip_leftover_comment(raw)
+                        chores.append(
+                            (fname, f"- {shown} — [{fname}]({fname}){s['leftover_hint']}")
+                        )
                 continue
 
             for raw in fm.get("checkpoints", []):  # type: ignore[union-attr]
@@ -2014,6 +2088,34 @@ def hook_target(payload: object) -> Optional[str]:
     return file_path if os.path.isfile(file_path) else None
 
 
+def append_hook_log(target: str, result: str, findings: int) -> None:
+    """Append one JSON line describing a hook validation to $MEMORY_LEDGER_HOOK_LOG.
+
+    No-op when the variable is unset or empty. A leading `~` is expanded; a path
+    that is still not absolute is silently not written. The file is opened and
+    closed on every call so a rename-based rotation is safe. Any error is
+    swallowed: the log must never change the hook's exit code or output, and
+    missing parent directories are not created.
+    """
+    path = os.environ.get(ENV_HOOK_LOG)
+    if not path:
+        return
+    try:
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path):
+            return
+        record = {
+            "ts": datetime.now().astimezone().isoformat(timespec="microseconds"),
+            "file": os.path.abspath(target),
+            "result": result,
+            "findings": findings,
+        }
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=True) + "\n")
+    except Exception:  # pylint: disable=broad-exception-caught
+        return
+
+
 def cmd_hook(_args: argparse.Namespace) -> int:
     """PostToolUse hook: scoped validate of one edited memory project file.
 
@@ -2021,6 +2123,7 @@ def cmd_hook(_args: argparse.Namespace) -> int:
     file with `type: project` frontmatter, for unreadable input, and for
     internal errors (fail open). Exit 2 with the findings on stderr otherwise;
     findings already collected are never dropped by a later internal error.
+    With MEMORY_LEDGER_HOOK_LOG set, each validation also appends one JSON line.
     """
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
@@ -2038,9 +2141,11 @@ def cmd_hook(_args: argparse.Namespace) -> int:
         validator = Validator(memory_dir, strings)
         code, msgs = validator.validate([target])
         if code == 0:
+            append_hook_log(target, "pass", 0)
             return 0
         findings = [text for stream, text in msgs if stream == "err"]
         findings += [text for _, text in validator.internal_messages()]
+        append_hook_log(target, "fail", len(findings))
         for text in findings + [strings["hook_hint"]]:
             print(text, file=sys.stderr)
         return 2

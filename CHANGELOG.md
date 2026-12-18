@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- `leftovers` frontmatter list (a sibling of `chores`, under `metadata:`): paths that should be gone once a project is closed, such as a scratch working directory or a large intermediate file. For a project whose `status` is `done` or `superseded`, `generate` expands each item with `~` and, if it still exists (file or directory), shows one line in the chores section with the suffix "(leftover path still exists)" (zh-TW: 「（遺留路徑仍存在）」); these lines count toward the chores total. When the path is gone the line disappears by itself, so there is nothing to tick off. Items under a project that is not terminal are not listed. `validate` reports a scalar value, a zero-indent item, and any item that is not an absolute path after `~` expansion (checked for every status, since a relative path would be resolved against whatever directory the caller runs in). A relative item is never shown on the dashboard, so it does not change with the working directory. A trailing YAML comment (whitespace then `#`) on a `leftovers` item is ignored, both for the existence check and in the displayed text.
+- `MEMORY_LEDGER_HOOK_LOG` (environment variable, opt-in): when set to an absolute path or one starting with `~/`, the PostToolUse hook appends one JSON line per validated project file with `ts` (ISO 8601 with microseconds and time zone, e.g. `2026-12-18T09:30:00.123456+08:00`), `file` (absolute path), `result` (`pass` or `fail`) and `findings` (number of finding lines the hook printed to stderr, not counting the hint line; one invalid `status` counts as 2: the heading plus the detail line). Skipped inputs write nothing. Unset or empty means no file is created. A path that is still relative after `~` expansion is silently not written. The parent directory is not created, and any error while writing is swallowed, so the hook's exit code and stderr are unchanged. The file is opened for append and closed on every call, so rename-style log rotation is safe.
+
+### Upgrading from 0.4.x
+
+- Nothing to change: with no `leftovers` key and `MEMORY_LEDGER_HOOK_LOG` unset, behaviour is identical to 0.4.0.
+- To use `leftovers`, add the list when you close a project and list only paths you expect to disappear, as absolute paths or `~/...`; do not list a directory you intend to keep.
+- To record hook runs, export `MEMORY_LEDGER_HOOK_LOG=/absolute/path/to/hook.log` (or `~/...`; a relative path writes nothing) in the environment Claude Code runs the hook in (for example the `env` block of its `settings.json`); create the parent directory yourself. If you rotate the file with logrotate, a plain rename-style rotation is enough, and `copytruncate` is not needed.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

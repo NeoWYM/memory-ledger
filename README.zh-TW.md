@@ -2,7 +2,7 @@
 
 [Claude Code](https://code.claude.com) 外掛：把 auto-memory 裡的專案筆記變成可追蹤的帳本。
 
-- **Dashboard**：`memory-ledger generate` 從 `project_*.md` 的 `status`、`observe_until`、`checkpoints`、`chores` frontmatter 產生 `dashboard.md`，列出哪些逾期、哪些今天到期、哪些在觀察中、進行中或待辦。
+- **Dashboard**：`memory-ledger generate` 從 `project_*.md` 的 `status`、`observe_until`、`checkpoints`、`chores`、`leftovers` frontmatter 產生 `dashboard.md`，列出哪些逾期、哪些今天到期、哪些在觀察中、進行中或待辦。
 - **驗證器**：`memory-ledger validate` 抓出平常沒人發現的問題：無效的 `status`（專案會靜默從 dashboard 消失）、無法解析的查核點日期或沒有縮排的清單項目（永遠不會到期）、失效的 `[[wikilink]]`，以及兩份索引都走不到的 memory 檔。
 - **Hook**：PostToolUse hook 會在寫入每個 `project_*.md` 的當下進行驗證。
 - **Skills**：`memory-ledger:conventions`（規約，供 Claude 遵守）與 `memory-ledger:due`（每日回查流程，產出 PASS/FAIL/BLOCKED 表）。
@@ -45,6 +45,8 @@ metadata:
     - 2026-11-20 | verify the first scheduled run produced output
   chores:
     - remove the temporary branch
+  leftovers:
+    - ~/work/tasks/example/
 ---
 ```
 
@@ -55,6 +57,7 @@ metadata:
 | `observe_until` | `YYYY-MM-DD`。該專案自己的觀察期，一個專案最多一個；過期後標為逾期。 |
 | `checkpoints` | `YYYY-MM-DD \| 要查什麼` 的清單。有日期的子項目，獨立成一個區段，逾期或今日到期會標示。 |
 | `chores` | 無日期的收尾事項清單。即使專案已是終態也照樣顯示。 |
+| `leftovers` | 專案結案後預期會消失的絕對路徑（或 `~/...`）清單，例如暫存目錄或大型匯出檔 `/srv/data/big-export.csv`。只對 `done` 與 `superseded` 的專案生效：路徑仍存在時，在 chores 區段顯示一行（並計入該區段數量），尾綴「（遺留路徑仍存在）」；路徑消失後該行自動消失。不要列出打算保留的整個目錄。行尾的 YAML 註解（`- ~/work/tmp/  # scratch`）會被忽略。非絕對路徑在任何 status 下都是驗證錯誤，且不會顯示在 dashboard。 |
 
 完整規則與背後的理由見 [`skills/conventions/SKILL.md`](skills/conventions/SKILL.md)（英文）。
 
@@ -119,13 +122,14 @@ dashboard 的文字由 `--locale` 或 `MEMORY_LEDGER_LOCALE` 決定，可用值�
 `hooks/hooks.json` 為 `Write|Edit|MultiEdit` 註冊 PostToolUse hook。外掛的 hook 會在每個專案觸發，因此刻意保守：
 
 - 只有當 `tool_input.file_path` 符合 `*/memory/project_*.md`，且該檔 frontmatter 為 `type: project` 才動作，記憶目錄就是該檔的上層目錄；其他檔案（例如無關的 `memory/` 資料夾裡的筆記）一律忽略。
-- 只驗證被改的那一個檔（status、checkpoints、清單縮排、wikilink），不會因為別的檔有舊問題而打斷不相關的編輯。
+- 只驗證被改的那一個檔（status、checkpoints、leftovers、清單縮排、wikilink），不會因為別的檔有舊問題而打斷不相關的編輯。
 - 有發現時以 exit 2 將內容寫到 stderr（Claude 看得到）；否則 exit 0 且無任何輸出，輸入格式錯誤或缺欄位時也一樣。
+- 選用的執行紀錄：把 `MEMORY_LEDGER_HOOK_LOG` 設為絕對路徑或 `~/` 開頭的路徑，hook 每驗證一個檔案就追加一行 JSON，例如 `{"ts": "2026-12-18T09:30:00.123456+08:00", "file": "/path/to/memory/project_x.md", "result": "fail", "findings": 2}`。`findings` 是 hook 印到 stderr 的發現行數，不含提示行（一個不合法的 `status` 算 2 行：標題與明細）。被跳過的輸入不寫；未設或為空字串不會建立檔案；展開 `~` 後仍是相對路徑時一律不寫（不提示）；不會自動建立上層目錄；寫入失敗一律忽略，不會改變 exit code 或 stderr。每次呼叫都各自以 append 開關檔，所以用 rename 方式輪替（logrotate 不需 `copytruncate`）是安全的。
 
 ## 套用到既有的記憶目錄
 
 1. 執行 `memory-ledger validate --memory-dir <dir>` 並閱讀結果。舊檔通常需要補 `status`（已完成的用 `done`），以及在 `MEMORY.md` 或 `archive_index.md` 補上連結。
-2. 在要追蹤的 project 檔補上 `status`（視情況補 `observe_until`、`checkpoints`、`chores`）。
+2. 在要追蹤的 project 檔補上 `status`（視情況補 `observe_until`、`checkpoints`、`chores`、`leftovers`）。
 3. 執行 `memory-ledger generate --memory-dir <dir>`。
 4. 把已結案專案的連結從 `MEMORY.md` 搬到 `archive_index.md`，讓常載入的索引維持精簡。驗證器把兩個檔案加上所有產生式 `INDEX.md` 合起來視為「索引」。
 5. `MEMORY.md` 還是一直長大時，把常青的目錄收到子索引後面（見上節）。
@@ -170,7 +174,7 @@ memory-ledger generate --memory-dir DIR                  # 寫出 MEMORY.md
 
 ## 升級
 
-見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。0.4.0 不需要：只多一個單檔位元組警告。
+見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。0.4.0 不需要：只多一個單檔位元組警告。0.5.0 不需要：沒有 `leftovers` 欄位、也沒設 `MEMORY_LEDGER_HOOK_LOG` 時輸出與 0.4.0 完全相同；兩者都是選用。
 
 ## 開發
 
@@ -184,11 +188,12 @@ claude plugin validate .
 ## 限制
 
 - 依賴 Claude Code auto-memory 的檔案格式：以 `---` 開頭的 frontmatter 區塊，且欄位巢狀在 `metadata:` 底下。若該格式改變，解析器可能需要更新。
-- frontmatter 解析器刻意做得很小，不是完整的 YAML 解析器。它只讀扁平的 `key: value` 行與清單欄位（`checkpoints`、`chores`；header 檔另有 `sections`、`pinned`）。它會去掉純量值與清單項目外層成對的引號（雙引號內的 `\"` 與 `\\` 會還原，其他跳脫字元維持原樣；單引號內的 `''` 還原為 `'`），這是 Claude Code 寫入 memory 時可能重新序列化的形式；引號不成對則保持原樣。區塊純量（`|`、`>`）、帶項目的行內清單與多行值不支援；沒有縮排的清單項目會被忽略，因此驗證器會把它回報為問題。
+- frontmatter 解析器刻意做得很小，不是完整的 YAML 解析器。它只讀扁平的 `key: value` 行與清單欄位（`checkpoints`、`chores`、`leftovers`；header 檔另有 `sections`、`pinned`）。它會去掉純量值與清單項目外層成對的引號（雙引號內的 `\"` 與 `\\` 會還原，其他跳脫字元維持原樣；單引號內的 `''` 還原為 `'`），這是 Claude Code 寫入 memory 時可能重新序列化的形式；引號不成對則保持原樣。區塊純量（`|`、`>`）、帶項目的行內清單與多行值不支援；沒有縮排的清單項目會被忽略，因此驗證器會把它回報為問題。
 - 索引連結偵測只認 `(name.md)` 形式，名稱限英數字、底線、連字號與斜線。
 - Hook 只看得到 Write、Edit、MultiEdit 工具的編輯，看不到透過 shell 指令做的修改。
 - 缺少 `type: project` frontmatter 的 `project_*.md` 檔，dashboard 與所有逐檔檢查都看不到它。不帶檔名的 `validate` 與重新產生時的警告會列出這類檔案；hook 則直接忽略。
-- `checkpoints` 與 `chores` 必須是清單。純量值（如 `checkpoints: 2026-10-15 | text`）會被回報為問題，因為解析器會忽略它；沒有項目請寫 `[]`。
+- `checkpoints`、`chores` 與 `leftovers` 必須是清單。純量值（如 `checkpoints: 2026-10-15 | text`）會被回報為問題，因為解析器會忽略它；沒有項目請寫 `[]`。
+- Hook 先寫 `MEMORY_LEDGER_HOOK_LOG` 的紀錄行、再把發現輸出到 stderr，所以 log 路徑若指向會阻塞的位置（FIFO、卡住的網路檔案系統）會拖住 hook；請指向本機的一般檔案。內部檢查發生錯誤而被吞掉時，log 仍會記為 `pass`。
 
 ## 授權
 

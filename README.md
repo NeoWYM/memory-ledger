@@ -2,7 +2,7 @@
 
 A [Claude Code](https://code.claude.com) plugin that turns auto-memory project notes into a tracked ledger.
 
-- **Dashboard**: `memory-ledger generate` builds `dashboard.md` from the `status`, `observe_until`, `checkpoints` and `chores` frontmatter of your `project_*.md` memory files: what is overdue, what is due, what is being observed, active, or still a to-do.
+- **Dashboard**: `memory-ledger generate` builds `dashboard.md` from the `status`, `observe_until`, `checkpoints`, `chores` and `leftovers` frontmatter of your `project_*.md` memory files: what is overdue, what is due, what is being observed, active, or still a to-do.
 - **Validator**: `memory-ledger validate` catches the failures that otherwise go unnoticed: an unknown `status` (the project silently disappears), an unparseable checkpoint date or an unindented list item (it never comes due), dangling `[[wikilinks]]`, and memory files unreachable from the indexes.
 - **Hook**: a PostToolUse hook validates every `project_*.md` you write, at write time.
 - **Skills**: `memory-ledger:conventions` (the rules, for Claude to follow) and `memory-ledger:due` (a daily review routine with a PASS/FAIL/BLOCKED table).
@@ -45,6 +45,8 @@ metadata:
     - 2026-11-20 | verify the first scheduled run produced output
   chores:
     - remove the temporary branch
+  leftovers:
+    - ~/work/tasks/example/
 ---
 ```
 
@@ -54,7 +56,8 @@ metadata:
 | `status` | `todo`, `active`, `observing`, `done` or `superseded`. `done` and `superseded` are terminal and leave the dashboard. Anything else is a validation error. |
 | `observe_until` | `YYYY-MM-DD`. The project's own observation window; at most one. Shown as overdue once past. |
 | `checkpoints` | List of `YYYY-MM-DD \| what to check`. Dated sub-items; shown in their own section, flagged when overdue or due today. |
-| `chores` | List of undated leftovers. Rendered even for terminal projects. |
+| `chores` | List of undated to-dos. Rendered even for terminal projects. |
+| `leftovers` | List of absolute paths (or `~/...`) expected to be gone once the project is closed, for example a scratch directory or a large export such as `/srv/data/big-export.csv`. Only for `done` and `superseded` projects: each path that still exists is shown as one line in the chores section (and counted there), marked "(leftover path still exists)"; the line disappears once the path does. Do not list a directory you mean to keep. A trailing YAML comment (`- ~/work/tmp/  # scratch`) is ignored. A non-absolute path is a validation error for every status, and is never shown on the dashboard. |
 
 The full rules, and the reasons for them, are in [`skills/conventions/SKILL.md`](skills/conventions/SKILL.md).
 
@@ -119,13 +122,14 @@ Dashboard text is selected by `--locale` or `MEMORY_LEDGER_LOCALE`. Available: `
 `hooks/hooks.json` registers a PostToolUse hook for `Write|Edit|MultiEdit`. Plugin hooks fire in every project, so the hook is deliberately conservative:
 
 - It acts only when `tool_input.file_path` matches `*/memory/project_*.md` and the file's frontmatter has `type: project`; the memory directory is the file's parent directory. Other files (for example notes in an unrelated `memory/` folder) are ignored.
-- It validates just that file (statuses, checkpoints, list indentation, wikilinks), so a problem in another file does not interrupt an unrelated edit.
+- It validates just that file (statuses, checkpoints, leftovers, list indentation, wikilinks), so a problem in another file does not interrupt an unrelated edit.
 - On findings it exits 2 and writes them to stderr, which Claude sees. Otherwise it exits 0 with no output, including on malformed or missing input.
+- Optional run log: set `MEMORY_LEDGER_HOOK_LOG` to an absolute path or one starting with `~/` and the hook appends one JSON line per validated file, e.g. `{"ts": "2026-12-18T09:30:00.123456+08:00", "file": "/path/to/memory/project_x.md", "result": "fail", "findings": 2}`. `findings` counts the finding lines printed to stderr, not the hint line (one invalid `status` is 2 lines: heading and detail). Skipped inputs write nothing; unset or empty creates no file; a path that is still relative after `~` expansion is silently not written; the parent directory is not created; a failed write is ignored and never changes the exit code or stderr. The file is opened and closed on every call, so rotating it by rename (logrotate without `copytruncate`) is safe.
 
 ## Adopting in an existing memory directory
 
 1. Run `memory-ledger validate --memory-dir <dir>` and read the findings. Old files usually need a `status` (use `done` for finished work) and an entry in `MEMORY.md` or `archive_index.md`.
-2. Add `status` (and, where it applies, `observe_until`, `checkpoints`, `chores`) to the project files you want tracked.
+2. Add `status` (and, where it applies, `observe_until`, `checkpoints`, `chores`, `leftovers`) to the project files you want tracked.
 3. Run `memory-ledger generate --memory-dir <dir>`.
 4. Move links of finished projects from `MEMORY.md` to `archive_index.md` so the always-loaded index stays small. Both files together, plus any generated `INDEX.md`, are what the validator treats as "the index".
 5. When `MEMORY.md` still grows, put evergreen directories behind a sub-index (above).
@@ -170,7 +174,7 @@ memory-ledger generate --memory-dir DIR                  # writes MEMORY.md
 
 ## Upgrading
 
-See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that. 0.4.0 needs nothing: it adds a per-file byte warning.
+See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that. 0.4.0 needs nothing: it adds a per-file byte warning. 0.5.0 needs nothing: with no `leftovers` key and `MEMORY_LEDGER_HOOK_LOG` unset, output is identical to 0.4.0; both are opt-in.
 
 ## Development
 
@@ -184,11 +188,12 @@ Tests use a synthetic memory directory under `tests/fixtures` and golden dashboa
 ## Limitations
 
 - It depends on Claude Code's auto-memory file format: markdown files with a leading `---` frontmatter block and `metadata:`-nested fields. If that format changes, the parser may need updating.
-- The frontmatter parser is intentionally small, not a YAML parser. It reads flat `key: value` lines plus the list fields (`checkpoints`, `chores`; `sections`, `pinned` in the header file). It strips one matching pair of surrounding quotes from scalar values and list items (double quotes: `\"` and `\\` are unescaped, other escapes stay literal; single quotes: `''` becomes `'`), which is how Claude Code's memory writer may re-serialize them; unbalanced quotes are left as written. Block scalars (`|`, `>`), flow lists with items and multi-line values are not supported; a list item with no indentation would be ignored, so the validator reports it as a finding.
+- The frontmatter parser is intentionally small, not a YAML parser. It reads flat `key: value` lines plus the list fields (`checkpoints`, `chores`, `leftovers`; `sections`, `pinned` in the header file). It strips one matching pair of surrounding quotes from scalar values and list items (double quotes: `\"` and `\\` are unescaped, other escapes stay literal; single quotes: `''` becomes `'`), which is how Claude Code's memory writer may re-serialize them; unbalanced quotes are left as written. Block scalars (`|`, `>`), flow lists with items and multi-line values are not supported; a list item with no indentation would be ignored, so the validator reports it as a finding.
 - Index link detection expects links shaped like `(name.md)` using word characters, hyphens and slashes.
 - The hook only sees edits made through the Write, Edit and MultiEdit tools, not edits made by shell commands.
 - A `project_*.md` file without `type: project` frontmatter is invisible to the dashboard and to every per-file check. The unscoped `validate` and the regenerate warnings list such files; the hook ignores them.
-- `checkpoints` and `chores` must be lists. A scalar value (`checkpoints: 2026-10-15 | text`) is reported as a finding because the parser would ignore it; use `[]` for none.
+- `checkpoints`, `chores` and `leftovers` must be lists. A scalar value (`checkpoints: 2026-10-15 | text`) is reported as a finding because the parser would ignore it; use `[]` for none.
+- The hook writes the `MEMORY_LEDGER_HOOK_LOG` line before it prints findings to stderr, so a log path that blocks (a FIFO, a stalled network file system) stalls the hook; point it at a local regular file. If an internal check fails and the error is swallowed, the log still records `pass`.
 
 ## License
 

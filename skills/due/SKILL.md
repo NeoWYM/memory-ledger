@@ -68,7 +68,7 @@ How evidence is collected is specific to your environment (databases, clusters, 
 
 Every cell must map to real tool output; if you could not obtain it, the verdict is BLOCKED. Cite the source (command, query, log path, or the body section). A dashboard row or an index line is not evidence. If an index line or dashboard summary disagrees with the body, list that below the table and suggest a fix.
 
-Below the table, list the 🧹 chores (count and items). List only; do not expand or execute them, since they often hang on closed projects and no other step reaches them.
+Below the table, list the 🧹 chores (count and items). List only; do not expand or execute them, since they often hang on closed projects and no other step reaches them. Lines ending in "(leftover path still exists)" (zh-TW: 「（遺留路徑仍存在）」) come from a closed project's `leftovers` list; list them the same way.
 
 Then ask which items to close, which to extend, and which to leave.
 
