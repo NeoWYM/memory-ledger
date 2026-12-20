@@ -8,6 +8,7 @@ is a generated view: edit the frontmatter and regenerate, never hand-edit.
 Subcommands:
     generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today DATE]
     validate --memory-dir DIR [FILES...]
+    agenda [--memory-dir DIR] [--date DATE] [--json]   (read-only; lists due and overdue items)
     hook     (reads PostToolUse JSON on stdin; exit 2 + stderr on findings)
 
 Environment fallbacks: MEMORY_LEDGER_DIR, MEMORY_LEDGER_LOCALE (default en).
@@ -1626,6 +1627,152 @@ class DashboardBuilder:
         return DashboardResult(text="\n".join(out) + "\n", counts=counts)
 
 
+AGENDA_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# Base-order groups of an agenda: overdue first, then due on the date, then
+# chores, then leftovers.
+AGENDA_OVERDUE, AGENDA_DUE, AGENDA_CHORE, AGENDA_LEFTOVER = 0, 1, 2, 3
+
+
+@dataclass
+class AgendaItem:
+    """One raw agenda entry; `sort_key` fixes the base order and is not exported."""
+
+    kind: str
+    file: str
+    name: str
+    status: str
+    date: Optional[str]
+    overdue_days: Optional[int]
+    text: str
+    sort_key: Tuple[object, ...] = ()
+
+    def as_dict(self) -> Dict[str, object]:
+        """Return the exported fields in their documented order."""
+        return {
+            "kind": self.kind,
+            "file": self.file,
+            "name": self.name,
+            "status": self.status,
+            "date": self.date,
+            "overdue_days": self.overdue_days,
+            "text": self.text,
+        }
+
+
+def parse_agenda_date(raw: Optional[str]) -> date:
+    """Parse --date strictly as YYYY-MM-DD; default to the system date."""
+    if raw is None:
+        return date.today()
+    if not AGENDA_DATE_RE.match(raw):
+        raise LedgerError(f"invalid --date value {raw!r}: expected YYYY-MM-DD")
+    try:
+        return date.fromisoformat(raw)
+    except ValueError as exc:
+        raise LedgerError(f"invalid --date value: {exc}") from exc
+
+
+def select_agenda(memory_dir: str, today: date) -> List[AgendaItem]:
+    """List what a dashboard generated for `today` would flag, in base order.
+
+    Reads the same project files as DashboardBuilder and applies its rules
+    separately: checkpoints dated on or before `today` and observe_until dates
+    strictly before it (non-terminal projects only), every chore, and the
+    leftover paths of terminal projects that still exist.
+
+    Returns:
+        Items sorted by group (overdue by date, due today, chores, leftovers),
+        then file name, then observe_until before checkpoints, then file order.
+    """
+    items: List[AgendaItem] = []
+
+    def add(group: int, when: Optional[date], rank: int, seq: int, item: AgendaItem) -> None:
+        ordinal = when.toordinal() if when else 0
+        item.sort_key = (group, ordinal, item.file, rank, seq)
+        items.append(item)
+
+    for path in sorted(glob_in(memory_dir, "project_*.md")):
+        fm = parse_frontmatter(path)
+        if not fm or fm.get("type") != "project":
+            continue
+        status = fm.get("status")
+        if status is None:
+            continue
+        fname = os.path.basename(path)
+        name = str(fm.get("name", fname))
+        status = str(status)
+
+        for seq, raw in enumerate(fm.get("chores", [])):  # type: ignore[arg-type]
+            add(AGENDA_CHORE, None, 0, seq,
+                AgendaItem("chore", fname, name, status, None, None, raw))
+
+        if status in TERMINAL_STATUSES:
+            for seq, raw in enumerate(fm.get("leftovers", [])):  # type: ignore[arg-type]
+                expanded = expand_leftover(raw)
+                if os.path.isabs(expanded) and os.path.exists(expanded):
+                    add(AGENDA_LEFTOVER, None, 0, seq, AgendaItem(
+                        "leftover", fname, name, status, None, None, strip_leftover_comment(raw)))
+            continue
+
+        observe_until = fm.get("observe_until")
+        if observe_until:
+            try:
+                deadline: Optional[date] = date.fromisoformat(str(observe_until))
+            except ValueError:
+                deadline = None
+            if deadline and deadline < today:
+                days = (today - deadline).days
+                add(AGENDA_OVERDUE, deadline, 0, 0, AgendaItem(
+                    "observe_until", fname, name, status, deadline.isoformat(), days,
+                    str(fm.get("description", ""))))
+
+        for seq, raw in enumerate(fm.get("checkpoints", [])):  # type: ignore[arg-type]
+            match = CHECKPOINT_RE.match(raw)
+            if not match:
+                continue
+            try:
+                due = date.fromisoformat(match.group(1))
+            except ValueError:
+                continue
+            if due <= today:
+                days = (today - due).days
+                group = AGENDA_OVERDUE if days > 0 else AGENDA_DUE
+                add(group, due, 1, seq, AgendaItem(
+                    "checkpoint", fname, name, status, match.group(1), days, match.group(2)))
+
+    items.sort(key=lambda item: item.sort_key)
+    return items
+
+
+def agenda_text_line(item: AgendaItem) -> str:
+    """Render one item as a tab-separated line: kind, date, days, file, text."""
+    cells = [
+        item.kind,
+        item.date or "-",
+        "-" if item.overdue_days is None else str(item.overdue_days),
+        item.file,
+        item.text.replace("\t", " "),
+    ]
+    return "\t".join(cells)
+
+
+def cmd_agenda(args: argparse.Namespace) -> int:
+    """Print the agenda for --date as JSON or tab-separated text; writes nothing."""
+    memory_dir = resolve_memory_dir(args.memory_dir)
+    today = parse_agenda_date(args.date)
+    items = select_agenda(memory_dir, today)
+    if args.json:
+        payload = {"date": today.isoformat(), "items": [item.as_dict() for item in items]}
+        out = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    else:
+        out = "".join(agenda_text_line(item) + "\n" for item in items)
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8")
+    sys.stdout.write(out)
+    return 0
+
+
 def emit(messages: Sequence[Message]) -> None:
     """Print messages to their streams (user-facing CLI output)."""
     for stream, text in messages:
@@ -2192,6 +2339,17 @@ def build_parser() -> argparse.ArgumentParser:
     mig.add_argument("--locale", help=f"en or zh-TW (env: {ENV_LOCALE}, default en)")
     mig.add_argument("--dry-run", action="store_true", help="print the plan, write nothing")
     mig.set_defaults(func=cmd_migrate_index)
+
+    agenda = sub.add_parser(
+        "agenda",
+        help="list what a dashboard for --date would flag (read-only; writes nothing)",
+    )
+    agenda.add_argument("--memory-dir", help=f"memory directory (env: {ENV_DIR})")
+    agenda.add_argument("--date", help="date to evaluate, YYYY-MM-DD (default: today)")
+    agenda.add_argument(
+        "--json", action="store_true", help="print JSON instead of tab-separated lines"
+    )
+    agenda.set_defaults(func=cmd_agenda)
 
     hook = sub.add_parser("hook", help="PostToolUse hook; reads JSON on stdin")
     hook.set_defaults(func=cmd_hook)

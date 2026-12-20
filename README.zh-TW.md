@@ -66,12 +66,14 @@ metadata:
 ```text
 memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD] [尺寸旗標]
 memory-ledger validate --memory-dir DIR [尺寸旗標] [FILES...]
+memory-ledger agenda [--memory-dir DIR] [--date YYYY-MM-DD] [--json]
 memory-ledger hook          # 從 stdin 讀取 PostToolUse JSON
 ```
 
 - 記憶目錄不會從工作目錄推導。請傳入 `--memory-dir` 或設定 `MEMORY_LEDGER_DIR`；兩者皆無時，`generate` 與 `validate` 會拒絕執行（exit 2）。
 - `generate` 預設寫入 `<memory-dir>/dashboard.md`，可用 `--output` 改路徑，發現的問題以警告印出。成功 exit 0，用法或寫入錯誤 exit 2。
 - `validate`：乾淨 exit 0，有任何發現 exit 1，用法錯誤（沒有記憶目錄、檔名參數不存在）或內部錯誤 exit 2。帶檔名參數時只檢查那些檔案，並略過索引與尺寸檢查。
+- `agenda` 列出以 `--date`（預設為系統日期）產生 dashboard 時會標出的項目，且不寫任何檔案：日期在該日（含）之前的查核點（附 `overdue_days`，當天為 0）、嚴格早於該日的 `observe_until`、所有 `chores` 項目（已結案專案也算），以及已結案專案仍存在的 `leftovers` 路徑。它讀的專案檔與 `generate` 相同、套用相同規則，只回傳原始資料。加 `--json` 時輸出 `{"date": ..., "items": [...]}`；每個項目有 `kind`（`checkpoint`、`observe_until`、`chore` 或 `leftover`）、`file`、`name`、`status`、`date` 與 `overdue_days`（chore 與 leftover 兩者皆為 `null`）以及 `text`（查核點文字、`observe_until` 專案的 description、chore 那一行，或去掉註解的 leftover 路徑），以 UTF-8 輸出、不做跳脫。不加 `--json` 時，同樣的項目以同樣順序輸出為 tab 分隔的行：kind、日期（沒有則 `-`）、逾期天數（沒有則 `-`）、檔名、文字。順序：逾期項目依日期（同日依檔名，再 `observe_until` 先於查核點，再依檔內順序），其次是該日到期的項目，再來是 chores，最後是 leftovers。沒有記憶目錄、目錄不存在或 `--date` 不是真實的 `YYYY-MM-DD` 日期時，exit 2 且 stdout 為空。
 - `hook` exit 0（沒有要回報的，或任何內部錯誤）或 exit 2（發現的問題寫到 stderr）。
 - `--today` 可覆寫日期（測試與可重現輸出用）。
 
@@ -174,7 +176,7 @@ memory-ledger generate --memory-dir DIR                  # 寫出 MEMORY.md
 
 ## 升級
 
-見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。0.4.0 不需要：只多一個單檔位元組警告。0.5.0 不需要：沒有 `leftovers` 欄位、也沒設 `MEMORY_LEDGER_HOOK_LOG` 時輸出與 0.4.0 完全相同；兩者都是選用。
+見 [CHANGELOG.md](CHANGELOG.md)（英文）；每個版本都會寫明既有記憶目錄需不需要調整。0.2.0 不需要：新檢查只是警告，子索引是選用。0.3.0 在你建立 `MEMORY.header.md` 之前也什麼都不改；要採用就用 `migrate-index`。0.4.0 不需要：只多一個單檔位元組警告。0.5.0 不需要：沒有 `leftovers` 欄位、也沒設 `MEMORY_LEDGER_HOOK_LOG` 時輸出與 0.4.0 完全相同；兩者都是選用。0.6.0 不需要：只新增唯讀的 `agenda` 子指令，既有輸出都不變。
 
 ## 開發
 

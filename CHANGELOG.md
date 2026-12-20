@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+
+- `memory-ledger agenda [--memory-dir DIR] [--date YYYY-MM-DD] [--json]`: a read-only listing of what a dashboard generated for `--date` (default: the system date) would flag. It selects checkpoints of non-terminal projects dated on or before the date (`overdue_days` is 0 on the day itself), `observe_until` dates of non-terminal projects strictly before it, every `chores` item (closed projects included), and the existing `leftovers` paths of closed projects (kind `leftover`). Checkpoint lines that do not parse or carry a date that does not exist are skipped, as in the dashboard. With `--json` it prints `{date, items[]}` where each item has `kind`, `file`, `name`, `status`, `date`, `overdue_days` and `text` (`date` and `overdue_days` are `null` for chores and leftovers; UTF-8 is not escaped); without it, the same items as tab-separated lines (kind, date or `-`, overdue days or `-`, file, text). Order: overdue items by date (ties by file name, then `observe_until` before checkpoints, then file order), items due on the date, chores, leftovers. `MEMORY_LEDGER_DIR` is the fallback for `--memory-dir`. It exits 2 with empty stdout when there is no memory directory, the directory is missing, or `--date` is not a real `YYYY-MM-DD` date. It writes nothing.
+
+### Changed
+
+- Tests only: `test_unset_or_empty_creates_no_file` in `tests/test_hook_log.py` now checks that the hook creates no file anywhere when `MEMORY_LEDGER_HOOK_LOG` is unset or empty (the whole temp tree with cwd, `HOME` and `TMPDIR` pointed at it, plus every write-capable open during an in-process run). The earlier version let a default log inside the memory directory or at a fixed path outside the test tree go unnoticed. Production code is unchanged.
+
+### Upgrading from 0.5.x
+
+- Nothing to change: `generate`, `validate` and `hook` behave exactly as in 0.5.0.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

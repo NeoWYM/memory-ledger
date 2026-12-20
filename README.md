@@ -66,12 +66,14 @@ The full rules, and the reasons for them, are in [`skills/conventions/SKILL.md`]
 ```text
 memory-ledger generate --memory-dir DIR [--output PATH] [--locale en|zh-TW] [--today YYYY-MM-DD] [size flags]
 memory-ledger validate --memory-dir DIR [size flags] [FILES...]
+memory-ledger agenda [--memory-dir DIR] [--date YYYY-MM-DD] [--json]
 memory-ledger hook          # reads PostToolUse JSON on stdin
 ```
 
 - The memory directory is never derived from the working directory. Pass `--memory-dir` or set `MEMORY_LEDGER_DIR`; without either, `generate` and `validate` refuse to run (exit 2).
 - `generate` writes `<memory-dir>/dashboard.md` unless `--output` is given and prints findings as warnings. Exit 0 on success, 2 on a usage or write error.
 - `validate` exits 0 when clean, 1 on any finding, 2 on a usage error (no memory directory, a file argument that does not exist) or an internal error. With file arguments it checks only those files and skips the index and size checks.
+- `agenda` lists what a dashboard generated for `--date` (default: the system date) would flag, and writes nothing: checkpoints dated on or before the date (with `overdue_days`, 0 on the day itself), `observe_until` dates strictly before it, every `chores` item (closed projects included), and the existing `leftovers` paths of closed projects. It reads the same project files as `generate` and applies the same rules, but only returns raw data. With `--json` the output is `{"date": ..., "items": [...]}`; each item has `kind` (`checkpoint`, `observe_until`, `chore` or `leftover`), `file`, `name`, `status`, `date` and `overdue_days` (both `null` for chores and leftovers) and `text` (the checkpoint text, the project description for `observe_until`, the chore line, or the leftover path without its comment), in UTF-8 and not escaped. Without `--json` the same items are printed in the same order as tab-separated lines: kind, date (`-` if none), overdue days (`-` if none), file, text. Order: overdue items by date (ties by file name, then `observe_until` before checkpoints, then file order), then items due on the date, then chores, then leftovers. Exit 2 with empty stdout when there is no memory directory, the directory does not exist, or `--date` is not a real `YYYY-MM-DD` date.
 - `hook` exits 0 (nothing to report, or any internal error) or 2 (findings on stderr).
 - `--today` overrides the date (used by the tests and for reproducible output).
 
@@ -174,7 +176,7 @@ memory-ledger generate --memory-dir DIR                  # writes MEMORY.md
 
 ## Upgrading
 
-See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that. 0.4.0 needs nothing: it adds a per-file byte warning. 0.5.0 needs nothing: with no `leftovers` key and `MEMORY_LEDGER_HOOK_LOG` unset, output is identical to 0.4.0; both are opt-in.
+See [CHANGELOG.md](CHANGELOG.md); each release lists what, if anything, an existing memory directory needs. 0.2.0 needs nothing: its new checks are warnings and sub-indexes are opt-in. 0.3.0 needs nothing either until you create `MEMORY.header.md`; use `migrate-index` for that. 0.4.0 needs nothing: it adds a per-file byte warning. 0.5.0 needs nothing: with no `leftovers` key and `MEMORY_LEDGER_HOOK_LOG` unset, output is identical to 0.4.0; both are opt-in. 0.6.0 needs nothing: it adds the read-only `agenda` subcommand and changes no existing output.
 
 ## Development
 
